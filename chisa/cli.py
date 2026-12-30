@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 
+from . import run as chisa_run
 from .ast_nodes import node_to_dict
 from .checker import check_source
 from .codegen_js import transpile_js
@@ -78,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="Run a .chisa script with the direct interpreter.")
     p_run.add_argument("file", help="Path to .chisa file (or '-' for stdin).")
     p_run.add_argument("script_args", nargs=argparse.REMAINDER, help="Arguments passed to args().")
+    p_run.add_argument("--engine", choices=["fast", "interp"], default="fast", help="Execution engine (default: native compiled fast mode).")
     p_run.add_argument("--safe", action="store_true", help="Sandbox mode with step/depth/collection caps (ideal for AI-generated code).")
     p_run.add_argument("--max-steps", type=int, default=0, help="Override execution step limit.")
     p_run.add_argument("--max-collection-len", type=int, default=0, help="Override max list/map/range length.")
@@ -85,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_eval = sub.add_parser("eval", help="Evaluate an inline Chisa snippet.")
     p_eval.add_argument("code", help="Chisa source code.")
+    p_eval.add_argument("--engine", choices=["fast", "interp"], default="fast", help="Execution engine (default: native compiled fast mode).")
     p_eval.add_argument("--safe", action="store_true", help="Sandbox mode with step/depth/collection caps.")
     p_eval.add_argument("--json-errors", action="store_true", help="Emit errors as JSON.")
 
@@ -126,13 +129,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if ns.cmd == "eval":
-            interp = Interpreter(
+            val = chisa_run(
+                ns.code,
+                file="<eval>",
                 max_steps=100_000 if ns.safe else 0,
                 max_call_depth=128 if ns.safe else 256,
                 max_collection_len=50_000 if ns.safe else 0,
                 sandbox=ns.safe,
+                engine=ns.engine,
             )
-            val = interp.run(ns.code, file="<eval>")
             if val is not None:
                 print(chisa_format(val))
             return 0
@@ -143,14 +148,16 @@ def main(argv: list[str] | None = None) -> int:
             s_args = list(ns.script_args or [])
             if s_args and s_args[0] == "--":
                 s_args = s_args[1:]
-            interp = Interpreter(
+            chisa_run(
+                src,
+                file=fname,
                 cli_args=s_args,
                 max_steps=ns.max_steps or (100_000 if ns.safe else 0),
                 max_call_depth=128 if ns.safe else 256,
                 max_collection_len=ns.max_collection_len or (50_000 if ns.safe else 0),
                 sandbox=ns.safe,
+                engine=ns.engine,
             )
-            interp.run(src, file=fname)
             return 0
 
         if ns.cmd == "build":

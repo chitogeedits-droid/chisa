@@ -10,11 +10,15 @@ import sys
 import time
 from typing import Any, Callable
 
+from . import ml as _ml
+
 
 def chisa_format(val: Any) -> str:
     """Format any Chisa value identically across interpreter, Python, and JS targets."""
     if val is None:
         return "null"
+    if isinstance(val, _ml.Tensor):
+        return chisa_format(val.to_list())
     if isinstance(val, bool):
         return "true" if val else "false"
     if isinstance(val, float):
@@ -63,6 +67,8 @@ def chisa_type(val: Any) -> str:
         return "list"
     if isinstance(val, dict):
         return "map"
+    if isinstance(val, _ml.Tensor):
+        return "tensor"
     if callable(val) or getattr(val, "_is_chisa_fn", False):
         return "fn"
     return type(val).__name__
@@ -158,6 +164,32 @@ BUILTIN_SIGNATURES: dict[str, str] = {
     "sqrt": "sqrt(num) -> float",
     "now": "now() -> float",
     "sleep": "sleep(seconds) -> null",
+    # Deterministic AI / ML / Tensor primitives (zero dependencies)
+    "seed": "seed(n) -> null",
+    "shuffle": "shuffle(list) -> list",
+    "batch": "batch(list, size) -> list",
+    "tensor": "tensor(list) -> tensor",
+    "zeros": "zeros(shape | rows, cols) -> tensor",
+    "ones": "ones(shape | rows, cols) -> tensor",
+    "randn": "randn(shape, scale = 0.1) -> tensor",
+    "shape": "shape(tensor | list) -> list",
+    "check_shape": "check_shape(tensor | list, expected_shape) -> tensor",
+    "assert_finite": "assert_finite(value, label = \"value\") -> value",
+    "transpose": "transpose(tensor2d) -> tensor",
+    "matmul": "matmul(a, b) -> tensor",
+    "t_add": "t_add(a, b) -> tensor",
+    "t_sub": "t_sub(a, b) -> tensor",
+    "t_mul": "t_mul(a, b) -> tensor",
+    "relu": "relu(tensor | list) -> tensor",
+    "sigmoid": "sigmoid(tensor | list | num) -> tensor | float",
+    "softmax": "softmax(tensor | list) -> list",
+    "dot": "dot(a, b) -> float",
+    "norm": "norm(a) -> float",
+    "cosine_sim": "cosine_sim(a, b) -> float",
+    "mean": "mean(tensor | list) -> float",
+    "argmax": "argmax(tensor | list) -> int",
+    "mse_loss": "mse_loss(pred, target) -> float",
+    "train_linear": "train_linear(X, y, lr = 0.05, epochs = 200) -> map",
 }
 
 BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
@@ -210,6 +242,31 @@ BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
     "sqrt": (1, 1),
     "now": (0, 0),
     "sleep": (1, 1),
+    "seed": (1, 1),
+    "shuffle": (1, 1),
+    "batch": (2, 2),
+    "tensor": (1, 1),
+    "zeros": (1, 4),
+    "ones": (1, 4),
+    "randn": (1, 2),
+    "shape": (1, 1),
+    "check_shape": (2, 2),
+    "assert_finite": (1, 2),
+    "transpose": (1, 1),
+    "matmul": (2, 2),
+    "t_add": (2, 2),
+    "t_sub": (2, 2),
+    "t_mul": (2, 2),
+    "relu": (1, 1),
+    "sigmoid": (1, 1),
+    "softmax": (1, 1),
+    "dot": (2, 2),
+    "norm": (1, 1),
+    "cosine_sim": (2, 2),
+    "mean": (1, 1),
+    "argmax": (1, 1),
+    "mse_loss": (2, 2),
+    "train_linear": (2, 4),
 }
 
 SANDBOX_BLOCKED: frozenset[str] = frozenset({
@@ -231,6 +288,7 @@ def build_builtins(
 ) -> dict[str, Callable[..., Any]]:
     emit = write_fn or (lambda s: sys.stdout.write(s))
     argv = list(cli_args or [])
+    ml_state = _ml.MlState(42)
 
     def _say(*vals: Any) -> None:
         emit(" ".join(chisa_format(v) for v in vals) + "\n")
@@ -352,4 +410,29 @@ def build_builtins(
         "sqrt": lambda x: math.sqrt(_num(x)),
         "now": lambda: time.time(),
         "sleep": lambda s: time.sleep(float(_num(s))),
+        "seed": lambda n: ml_state.set_seed(int(n)),
+        "shuffle": lambda xs: _ml.shuffle_items(ml_state, xs),
+        "batch": _ml.batch_items,
+        "tensor": _ml.make_tensor,
+        "zeros": _ml.zeros,
+        "ones": _ml.ones,
+        "randn": lambda shp, scale=0.1: _ml.randn(ml_state, shp, float(scale)),
+        "shape": _ml.get_shape,
+        "check_shape": _ml.check_shape,
+        "assert_finite": _ml.assert_finite,
+        "transpose": _ml.transpose,
+        "matmul": _ml.matmul,
+        "t_add": _ml.t_add,
+        "t_sub": _ml.t_sub,
+        "t_mul": _ml.t_mul,
+        "relu": _ml.relu,
+        "sigmoid": _ml.sigmoid,
+        "softmax": _ml.softmax,
+        "dot": _ml.dot,
+        "norm": _ml.norm,
+        "cosine_sim": _ml.cosine_sim,
+        "mean": _ml.mean,
+        "argmax": _ml.argmax,
+        "mse_loss": _ml.mse_loss,
+        "train_linear": _ml.train_linear,
     }

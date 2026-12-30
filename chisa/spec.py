@@ -7,7 +7,7 @@ from typing import Any
 from .stdlib import BUILTIN_ARITY, BUILTIN_SIGNATURES, SANDBOX_BLOCKED
 from .tokens import KEYWORDS, TYPE_NAMES
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 def get_spec() -> dict[str, Any]:
@@ -29,7 +29,7 @@ def get_spec() -> dict[str, Any]:
             "arrow": "=>",
             "returnType": "->",
         },
-        "targets": ["interpreter", "python", "js"],
+        "targets": ["fast", "interpreter", "python", "js"],
         "builtins": BUILTIN_SIGNATURES,
         "builtinArity": {
             k: {"min": v[0], "max": v[1]} for k, v in BUILTIN_ARITY.items()
@@ -58,7 +58,9 @@ def get_spec() -> dict[str, Any]:
             "cliSafeFlag": "chisa run --safe file.chisa",
         },
         "memoryModel": {
+            "nativeCompiledFastPath": True,
             "slottedTokensAndAst": True,
+            "slottedFloatTensors": True,
             "lazyScopeConsts": True,
             "loopScopeReuseWhenNoClosure": True,
             "zeroAllocationRangeLoops": True,

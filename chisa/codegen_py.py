@@ -215,23 +215,29 @@ class PythonCodegen:
                 out.extend(self._block(node.else_body, depth + 1))
             return out
         if isinstance(node, A.ForStmt):
-            # O(1) memory path for range loops (no intermediate list allocation).
+            # Capture per-iteration loop variable cleanly when a nested closure appears in the body.
+            has_clos = any(isinstance(s, (A.FnDecl, A.FnExpr)) or "FnExpr(" in repr(s) for s in node.body)
+            lv = self._id(node.var)
             if isinstance(node.iterable, A.RangeExpr):
                 rs = self._expr(node.iterable.start, depth)
                 re_s = self._expr(node.iterable.end, depth)
                 pre = self._emit_hoisted(depth)
                 end_expr = f"_int({re_s}) + 1" if node.iterable.inclusive else f"_int({re_s})"
-                out = [*pre, f"{pad}for {self._id(node.var)} in _range(_int({rs}), {end_expr}):"]
+                iter_expr = f"_range(_int({rs}), {end_expr})"
+            else:
+                it_s = self._expr(node.iterable, depth)
+                pre = self._emit_hoisted(depth)
+                tmp = self._fresh("_ch_it")
+                pre.append(f"{pad}{tmp} = {it_s}")
+                iter_expr = f"({tmp}.keys() if isinstance({tmp}, _dict) else {tmp})"
+            if has_clos:
+                lfn = self._fresh("_ch_loop")
+                out = [*pre, f"{pad}def {lfn}({lv}):"]
                 out.extend(self._block(node.body, depth + 1))
+                out.append(f"{pad}for {lv} in {iter_expr}:")
+                out.append(f"{pad}    {lfn}({lv})")
                 return out
-            it_s = self._expr(node.iterable, depth)
-            pre = self._emit_hoisted(depth)
-            tmp = self._fresh("_ch_it")
-            out = [
-                *pre,
-                f"{pad}{tmp} = {it_s}",
-                f"{pad}for {self._id(node.var)} in ({tmp}.keys() if isinstance({tmp}, _dict) else {tmp}):",
-            ]
+            out = [*pre, f"{pad}for {lv} in {iter_expr}:"]
             out.extend(self._block(node.body, depth + 1))
             return out
         if isinstance(node, A.WhileStmt):

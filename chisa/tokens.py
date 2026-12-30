@@ -42,6 +42,7 @@ TYPE_NAMES: frozenset[str] = frozenset({
     "bool",
     "list",
     "map",
+    "tensor",
     "fn",
     "null",
 })

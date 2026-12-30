@@ -24,9 +24,14 @@ class ChisaParityTest(unittest.TestCase):
     """Run every program through Interpreter, transpiled Python, and transpiled JS."""
 
     def _assert_parity(self, source: str, expected_stdout: str) -> None:
-        # 1. Interpreter
+        # 1a. Fast compiled engine (default)
+        fast_chunks: list[str] = []
+        chisa.run(source, write_fn=fast_chunks.append, engine="fast")
+        self.assertEqual("".join(fast_chunks), expected_stdout, f"Fast engine mismatch:\n{source}")
+
+        # 1b. AST Interpreter
         chunks: list[str] = []
-        chisa.run(source, write_fn=chunks.append)
+        chisa.run(source, write_fn=chunks.append, engine="interp")
         interp_out = "".join(chunks)
         self.assertEqual(interp_out, expected_stdout, f"Interpreter mismatch:\n{source}")
 
@@ -376,6 +381,57 @@ say(fns[0](), fns[4](), fns[9]())
         r_safe = subprocess.run([sys.executable, "-m", "chisa", "eval", "--safe", 'read_file("x")'], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(r_safe.returncode, 1)
         self.assertIn("E3011", r_safe.stderr)
+
+    def test_v3_ml_tensor_training_and_stability(self):
+        # 1. Deterministic seed & shuffle
+        src_seed = 'seed(7)\nlet a = shuffle([1,2,3,4,5,6])\nseed(7)\nlet b = shuffle([1,2,3,4,5,6])\nsay(a == b)\n'
+        out: list[str] = []
+        chisa.run(src_seed, write_fn=out.append)
+        self.assertEqual("".join(out), "true\n")
+
+        # 2. Full linear model training converges accurately in 3 lines
+        train_src = """
+let X = tensor([[1, 0], [0, 1], [1, 1], [2, 1], [1, 2]])
+let y = tensor([3, 4, 6, 8, 9])
+let m = train_linear(X, y, 0.08, 400)
+return m
+"""
+        m = chisa.run(train_src)
+        self.assertLess(m["loss"], 1e-4)
+        self.assertAlmostEqual(m["weights"][0], 2.0, delta=0.05)
+        self.assertAlmostEqual(m["weights"][1], 3.0, delta=0.05)
+        self.assertAlmostEqual(m["bias"], 1.0, delta=0.05)
+
+        # 3. Shape checking, matmul, transpose, activation, softmax stability on huge logits
+        t_out = chisa.run("""
+let a = tensor([[1, 2], [3, 4]])
+let b = transpose(a)
+let c = matmul(a, b) |> check_shape([2, 2])
+let probs = softmax([1000, 1001, 1002])
+return { c: c, sum_p: sum(probs), top: argmax(probs), sim: cosine_sim([1, 0], [1, 0]), batches: len(batch(0..10, 4)) }
+""")
+        self.assertEqual(t_out["c"].to_list(), [[5.0, 11.0], [11.0, 25.0]])
+        self.assertAlmostEqual(t_out["sum_p"], 1.0, places=6)
+        self.assertEqual(t_out["top"], 2)
+        self.assertAlmostEqual(t_out["sim"], 1.0, places=6)
+        self.assertEqual(t_out["batches"], 3)
+
+        # 4. Strict shape mismatch and NaN/Inf rejection
+        with self.assertRaises(ChisaRuntimeError):
+            chisa.run("matmul([[1, 2]], [[1, 2]])")
+        with self.assertRaises(ChisaRuntimeError):
+            chisa.run("check_shape([[1, 2]], [2, 1])")
+        with self.assertRaises(ChisaRuntimeError):
+            chisa.run('assert_finite(0.0 / 1.0 + 1e308 * 1e308, "overflow")')
+
+        # 5. examples/train_ai.chisa runs cleanly under fast engine + passes strict check
+        ai_src = (ROOT / "examples" / "train_ai.chisa").read_text(encoding="utf-8")
+        self.assertEqual(chisa.check(ai_src), [])
+        ai_out: list[str] = []
+        chisa.run(ai_src, write_fn=ai_out.append, engine="fast")
+        joined = "".join(ai_out)
+        self.assertIn("pred [4,1]: 12", joined)
+        self.assertIn("top match index: 0", joined)
 
 
 if __name__ == "__main__":

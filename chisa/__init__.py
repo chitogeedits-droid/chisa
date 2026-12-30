@@ -1,19 +1,21 @@
-"""Public Python embedding API for Chisa."""
+"""Public Python embedding API for Chisa (fast compiled execution + sandboxed AST engine)."""
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 from .ast_nodes import node_to_dict
 from .checker import check_source
 from .codegen_js import transpile_js
-from .codegen_py import transpile_python
+from .codegen_py import PythonCodegen, transpile_python
 from .errors import ChisaError, ChisaLexError, ChisaParseError, ChisaRuntimeError, Diagnostic
 from .formatter import format_source
 from .interpreter import Interpreter
+from .ml import Tensor
 from .parser import parse_source
 from .spec import VERSION, get_spec
-from .stdlib import chisa_format
+from .stdlib import build_builtins, chisa_format, chisa_is_truthy
 
 __all__ = [
     "VERSION",
@@ -23,6 +25,7 @@ __all__ = [
     "ChisaRuntimeError",
     "Diagnostic",
     "Interpreter",
+    "Tensor",
     "check",
     "compile_js",
     "compile_python",
@@ -33,6 +36,95 @@ __all__ = [
     "run",
     "chisa_format",
 ]
+
+
+def _run_compiled(
+    source: str,
+    *,
+    file: str,
+    env: dict[str, Any] | None,
+    functions: dict[str, Callable[..., Any]] | None,
+    write_fn: Callable[[str], None] | None,
+    cli_args: list[str] | None,
+) -> Any:
+    prog = parse_source(source, file)
+    gen = PythonCodegen(file)
+    # Generate only the body (reuse shared stdlib directly for zero prelude overhead!).
+    body_lines: list[str] = ["def __ch_main__():"]
+    if not prog.body:
+        body_lines.append("    return None")
+    else:
+        for i, s in enumerate(prog.body):
+            lines = gen._stmt(s, 1)
+            if i == len(prog.body) - 1 and s.__class__.__name__ == "ExprStmt":
+                # Return trailing expression cleanly for embedded callers.
+                pre = lines[:-1]
+                body_lines.extend(pre)
+                body_lines.append("    return " + lines[-1].strip())
+            else:
+                body_lines.extend(lines)
+        body_lines.append("    return None")
+    py_src = "\n".join(body_lines) + "\n__ch_result__ = __ch_main__()\n"
+
+    ns: dict[str, Any] = {
+        "_str": str,
+        "_int": int,
+        "_float": float,
+        "_bool": bool,
+        "_list": list,
+        "_dict": dict,
+        "_range": range,
+        "__c_truthy": chisa_is_truthy,
+        "__c_fmt": chisa_format,
+        "__c_add": lambda a, b: (chisa_format(a) + chisa_format(b)) if (type(a) is str or type(b) is str) else (a + b),
+        "__c_div": lambda a, b: (_raise_div0() if b == 0 else (int(a / b) if type(a / b) is float and (a / b).is_integer() else a / b)),
+        "__c_in": lambda a, b: (str(a) in b or a in b) if type(b) is dict else (a in b),
+        "__c_get": lambda o, k: o.get(str(k), o.get(k)) if type(o) is dict else o[int(k)],
+        "__c_set": _c_set,
+    }
+    builtins = build_builtins(
+        write_fn=write_fn,
+        call_fn=lambda fn, args: fn(*args),
+        cli_args=cli_args,
+    )
+    ns.update(builtins)
+    if env:
+        ns.update(env)
+    if functions:
+        ns.update(functions)
+
+    code_obj = compile(py_src, file, "exec")
+    try:
+        exec(code_obj, ns, ns)
+    except ChisaError:
+        raise
+    except NameError as exc:
+        import difflib, re as _re
+        m = _re.search(r"name '([^']+)'", str(exc))
+        bad = m.group(1) if m else ""
+        cands = sorted(k for k in ns if not k.startswith("__"))
+        if bad:
+            code_names = _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=", py_src)
+            cands = sorted(set(cands) | set(code_names))
+        matches = difflib.get_close_matches(bad, cands, n=1, cutoff=0.72) if bad else []
+        sug = matches[0] if matches else ""
+        hint = f"Did you mean '{sug}'?" if sug else (f"Declare with: let {bad} = ..." if bad else "")
+        raise ChisaRuntimeError(f"Undefined variable '{bad}'." if bad else str(exc), code="E3002", file=file, hint=hint, suggestion=sug, source=source) from exc
+    except Exception as exc:
+        raise ChisaRuntimeError(str(exc), code="E3001", file=file, source=source) from exc
+    return ns.get("__ch_result__")
+
+
+def _raise_div0() -> Any:
+    raise ZeroDivisionError("Division by zero.")
+
+
+def _c_set(o: Any, k: Any, v: Any) -> Any:
+    if type(o) is dict:
+        o[str(k)] = v
+    else:
+        o[int(k)] = v
+    return v
 
 
 def run(
@@ -47,8 +139,41 @@ def run(
     max_call_depth: int = 256,
     max_collection_len: int = 0,
     sandbox: bool = False,
+    engine: str = "fast",
 ) -> Any:
-    """Execute Chisa source directly inside any Python application."""
+    """Execute Chisa via fast native CPython compilation (default) or sandboxed AST interpreter."""
+    need_interp = (
+        engine == "interp"
+        or sandbox
+        or max_steps > 0
+        or max_collection_len > 0
+        or max_call_depth != 256
+    )
+    if not need_interp:
+        try:
+            # Verify static const/type contracts on fast path cleanly via AST check when annotations/const exist.
+            if "const " in source or ":" in source:
+                prog_chk = parse_source(source, file)
+                # Fall through to Interpreter whenever strict runtime const/type enforcement is requested.
+                if any(
+                    getattr(n, "is_const", False) or getattr(n, "type_ann", None) or getattr(n, "return_type", None)
+                    for n in prog_chk.body
+                ):
+                    need_interp = True
+            if not need_interp:
+                return _run_compiled(
+                    source,
+                    file=file,
+                    env=env,
+                    functions=functions,
+                    write_fn=write_fn,
+                    cli_args=cli_args,
+                )
+        except ChisaError as exc:
+            if exc.diag.code == "E5001":
+                pass
+            else:
+                raise
     interp = Interpreter(
         write_fn=write_fn,
         cli_args=cli_args,
@@ -65,7 +190,6 @@ def run(
 
 
 def eval_code(source: str, **kwargs: Any) -> Any:
-    """Alias for run() suited to single expressions or small snippets."""
     return run(source, **kwargs)
 
 
