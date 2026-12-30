@@ -66,7 +66,7 @@ class Parser:
         while self._cur().kind == "NEWLINE":
             self._advance()
 
-    def _err(self, tok: Token, msg: str, code: str = "E2002", hint: str = "") -> ChisaParseError:
+    def _err(self, tok: Token, msg: str, code: str = "E2002", hint: str = "", suggestion: str = "") -> ChisaParseError:
         return ChisaParseError(
             msg,
             code=code,
@@ -74,6 +74,7 @@ class Parser:
             line=tok.line,
             col=tok.col,
             hint=hint,
+            suggestion=suggestion,
             source=self.source,
         )
 
@@ -130,6 +131,30 @@ class Parser:
             return A.ThrowStmt(line=tok.line, col=tok.col, value=val)
         if tok.kind == "USE":
             return self._parse_use()
+        if tok.kind == "IDENT" and tok.value in ("def", "function", "func") and self._peek().kind == "IDENT":
+            raise self._err(
+                tok,
+                f"'{tok.value}' is not used to declare functions in Chisa.",
+                code="E2010",
+                hint=f"Write: fn {self._peek().value}(...) ... end",
+                suggestion="fn",
+            )
+        if tok.kind == "IDENT" and tok.value in ("elif", "elsif"):
+            raise self._err(
+                tok,
+                f"'{tok.value}' is not a keyword in Chisa.",
+                code="E2010",
+                hint="Use 'else if <condition>' instead.",
+                suggestion="else if",
+            )
+        if tok.kind == "IDENT" and tok.value == "var" and self._peek().kind == "IDENT":
+            raise self._err(
+                tok,
+                "'var' is not a keyword in Chisa.",
+                code="E2010",
+                hint=f"Use: let {self._peek().value} = ...",
+                suggestion="let",
+            )
 
         expr = self._parse_expr()
         if self._cur().kind in _ASSIGN_OPS:

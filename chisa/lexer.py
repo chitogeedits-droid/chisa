@@ -86,7 +86,7 @@ class Lexer:
             self.col += 1
         return ch
 
-    def _err(self, message: str, line: int, col: int, code: str = "E1001", hint: str = "") -> ChisaLexError:
+    def _err(self, message: str, line: int, col: int, code: str = "E1001", hint: str = "", suggestion: str = "") -> ChisaLexError:
         return ChisaLexError(
             message,
             code=code,
@@ -94,6 +94,7 @@ class Lexer:
             line=line,
             col=col,
             hint=hint,
+            suggestion=suggestion,
             source=self.source,
         )
 
@@ -126,6 +127,10 @@ class Lexer:
 
             ln, cl = self.line, self.col
             three = self.source[self.pos : self.pos + 3]
+            if three == "===":
+                raise self._err("Operator '===' is not used in Chisa.", ln, cl, code="E1007", hint="Use '==' instead of '==='.", suggestion="==")
+            if three == "!==":
+                raise self._err("Operator '!==' is not used in Chisa.", ln, cl, code="E1007", hint="Use '!=' instead of '!=='.", suggestion="!=")
             if three == "..=":
                 self._advance()
                 self._advance()
@@ -134,11 +139,20 @@ class Lexer:
                 continue
 
             two = self.source[self.pos : self.pos + 2]
+            if two == "&&":
+                raise self._err("Operator '&&' is not used in Chisa.", ln, cl, code="E1007", hint="Use 'and' instead of '&&'.", suggestion="and")
+            if two == "||":
+                raise self._err("Operator '||' is not used in Chisa.", ln, cl, code="E1007", hint="Use 'or' instead of '||'.", suggestion="or")
+            if two == "//":
+                raise self._err("Comments starting with '//' are not used in Chisa.", ln, cl, code="E1007", hint="Use '#' for single-line comments.", suggestion="#")
             if two in _TWO_CHAR:
                 self._advance()
                 self._advance()
                 self.tokens.append(Token(_TWO_CHAR[two], two, ln, cl, cl + 2, two))
                 continue
+
+            if ch == "!":
+                raise self._err("Unary '!' is not used in Chisa.", ln, cl, code="E1007", hint="Use 'not' instead of '!'.", suggestion="not")
 
             if ch in _SINGLE_CHAR:
                 self._advance()

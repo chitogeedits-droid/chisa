@@ -276,6 +276,107 @@ class ChisaToolingTest(unittest.TestCase):
         self.assertEqual(run_r.returncode, 0)
         self.assertEqual(run_r.stdout, "Hello, world! Welcome to Chisa.\n")
 
+    def test_v2_ai_error_suggestions_and_cross_lang_hints(self):
+        cases = [
+            ("if true && false\nend\n", "E1007", "and"),
+            ("if true || false\nend\n", "E1007", "or"),
+            ("if !true\nend\n", "E1007", "not"),
+            ("// comment\nlet x = 1\n", "E1007", "#"),
+            ("if 1 === 1\nend\n", "E1007", "=="),
+            ("def foo()\n  return 1\nend\n", "E2010", "fn"),
+            ("function bar()\n  return 1\nend\n", "E2010", "fn"),
+            ("if false\n  say(1)\nelif true\n  say(2)\nend\n", "E2010", "else if"),
+            ("var x = 1\n", "E2010", "let"),
+        ]
+        for src, code, sug in cases:
+            diags = chisa.check(src)
+            self.assertTrue(diags, f"Expected diagnostic for:\n{src}")
+            self.assertEqual(diags[0].code, code, f"Wrong code for {src!r}: {diags[0]}")
+            self.assertEqual(diags[0].suggestion, sug, f"Wrong suggestion for {src!r}: {diags[0]}")
+
+        # Cross-language identifier hints and typo suggestions
+        d_none = chisa.check("let x = None\n")
+        self.assertEqual(d_none[0].suggestion, "null")
+        d_typo = chisa.check('uppper("hi")\n')
+        self.assertEqual(d_typo[0].code, "W4002")
+        self.assertEqual(d_typo[0].suggestion, "upper")
+
+        # Runtime typo suggestion
+        with self.assertRaises(ChisaRuntimeError) as cm:
+            chisa.run('let count = 5\nsay(cont)\n')
+        self.assertEqual(cm.exception.diag.suggestion, "count")
+
+    def test_v2_arity_and_unreachable_checks(self):
+        # Built-in and user function arity checks
+        bad_arity = "fn add(a, b) => a + b\nadd(1)\nadd(1, 2, 3)\nlen(1, 2)\n"
+        codes = [d.code for d in chisa.check(bad_arity)]
+        self.assertEqual(codes.count("E4007"), 3)
+
+        # Unreachable code warning
+        dead = "fn f()\n  return 1\n  say(2)\nend\n"
+        self.assertIn("W4003", {d.code for d in chisa.check(dead)})
+
+        # URLs with // inside strings must NOT trigger comment hint error
+        ok_url = 'let u = "https://github.com/chitogeedits-droid/chisa"\nsay(u)\n'
+        self.assertEqual(chisa.check(ok_url), [])
+
+    def test_v2_sandbox_and_resource_limits(self):
+        with self.assertRaises(ChisaRuntimeError) as cm_io:
+            chisa.run('read_file("README.md")', sandbox=True)
+        self.assertEqual(cm_io.exception.diag.code, "E3011")
+
+        with self.assertRaises(ChisaRuntimeError) as cm_env:
+            chisa.run('env("PATH")', sandbox=True)
+        self.assertEqual(cm_env.exception.diag.code, "E3011")
+
+        with self.assertRaises(ChisaRuntimeError) as cm_depth:
+            chisa.run("fn loop()\n  return loop()\nend\nloop()\n", max_call_depth=32)
+        self.assertEqual(cm_depth.exception.diag.code, "E3097")
+
+        with self.assertRaises(ChisaRuntimeError) as cm_len:
+            chisa.run("let xs = 0..500\n", max_collection_len=100)
+        self.assertEqual(cm_len.exception.diag.code, "E3098")
+
+    def test_v2_range_loop_memory_and_closure_capture(self):
+        # Closure inside loop MUST capture distinct per-iteration value (disables scope reuse safely).
+        clos_src = """
+let fns = []
+for i in 0..10
+  push(fns, fn() => i)
+end
+say(fns[0](), fns[4](), fns[9]())
+"""
+        out: list[str] = []
+        chisa.run(clos_src, write_fn=out.append)
+        self.assertEqual("".join(out), "0 4 9\n")
+
+        # Large range loop must stay O(1) memory under tracemalloc!
+        import tracemalloc
+        tracemalloc.start()
+        big_sum = chisa.run("let s = 0\nfor i in 0..50000\n  s += i\nend\nreturn s\n")
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        self.assertEqual(big_sum, 50000 * 49999 // 2)
+        self.assertLess(peak, 256 * 1024, f"Range loop leaked too much memory: {peak} bytes")
+
+    def test_v2_cli_strict_safe_and_fmt_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "warn.chisa"
+            p.write_text("say(unknown_name)\n", encoding="utf-8")
+            r_lax = subprocess.run([sys.executable, "-m", "chisa", "check", str(p)], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(r_lax.returncode, 0)
+            r_strict = subprocess.run([sys.executable, "-m", "chisa", "check", "--strict", str(p)], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(r_strict.returncode, 1)
+
+            bad_fmt = Path(tmp) / "messy.chisa"
+            bad_fmt.write_text("let x=1+2\n", encoding="utf-8")
+            r_fc = subprocess.run([sys.executable, "-m", "chisa", "fmt", "--check", str(bad_fmt)], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(r_fc.returncode, 1)
+
+        r_safe = subprocess.run([sys.executable, "-m", "chisa", "eval", "--safe", 'read_file("x")'], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(r_safe.returncode, 1)
+        self.assertIn("E3011", r_safe.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

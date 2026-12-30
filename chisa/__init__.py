@@ -44,9 +44,19 @@ def run(
     write_fn: Callable[[str], None] | None = None,
     cli_args: list[str] | None = None,
     max_steps: int = 0,
+    max_call_depth: int = 256,
+    max_collection_len: int = 0,
+    sandbox: bool = False,
 ) -> Any:
     """Execute Chisa source directly inside any Python application."""
-    interp = Interpreter(write_fn=write_fn, cli_args=cli_args, max_steps=max_steps)
+    interp = Interpreter(
+        write_fn=write_fn,
+        cli_args=cli_args,
+        max_steps=max_steps,
+        max_call_depth=max_call_depth,
+        max_collection_len=max_collection_len,
+        sandbox=sandbox,
+    )
     for k, v in (env or {}).items():
         interp.set_var(k, v)
     for k, fn in (functions or {}).items():

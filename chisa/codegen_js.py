@@ -218,6 +218,21 @@ class JsCodegen:
             out.append(f"{pad}}}")
             return out
         if isinstance(node, A.ForStmt):
+            # O(1) memory path for range loops (no intermediate array allocation).
+            if isinstance(node.iterable, A.RangeExpr):
+                rs = self._expr(node.iterable.start, depth)
+                re_s = self._expr(node.iterable.end, depth)
+                lv = self._id(node.var)
+                end_v = self._fresh("_ch_end")
+                op = "<=" if node.iterable.inclusive else "<"
+                out = [
+                    f"{pad}const {end_v} = Math.trunc({re_s});",
+                    f"{pad}for (let {lv} = Math.trunc({rs}); {lv} {op} {end_v}; {lv}++) {{",
+                ]
+                for s in node.body:
+                    out.extend(self._stmt(s, depth + 1))
+                out.append(f"{pad}}}")
+                return out
             tv = self._fresh("_ch_it")
             out = [
                 f"{pad}const {tv} = {self._expr(node.iterable, depth)};",

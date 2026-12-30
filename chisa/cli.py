@@ -78,10 +78,14 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="Run a .chisa script with the direct interpreter.")
     p_run.add_argument("file", help="Path to .chisa file (or '-' for stdin).")
     p_run.add_argument("script_args", nargs=argparse.REMAINDER, help="Arguments passed to args().")
+    p_run.add_argument("--safe", action="store_true", help="Sandbox mode with step/depth/collection caps (ideal for AI-generated code).")
+    p_run.add_argument("--max-steps", type=int, default=0, help="Override execution step limit.")
+    p_run.add_argument("--max-collection-len", type=int, default=0, help="Override max list/map/range length.")
     p_run.add_argument("--json-errors", action="store_true", help="Emit errors as JSON.")
 
     p_eval = sub.add_parser("eval", help="Evaluate an inline Chisa snippet.")
     p_eval.add_argument("code", help="Chisa source code.")
+    p_eval.add_argument("--safe", action="store_true", help="Sandbox mode with step/depth/collection caps.")
     p_eval.add_argument("--json-errors", action="store_true", help="Emit errors as JSON.")
 
     p_build = sub.add_parser("build", help="Transpile Chisa to standalone Python or JavaScript.")
@@ -91,11 +95,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_chk = sub.add_parser("check", help="Parse and statically check a Chisa file.")
     p_chk.add_argument("file", help="Path to .chisa file (or '-' for stdin).")
-    p_chk.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
+    p_chk.add_argument("--json", action="store_true", help="Output diagnostics list as JSON.")
+    p_chk.add_argument("--strict", action="store_true", help="Treat warnings as failures (exit code 1).")
 
     p_fmt = sub.add_parser("fmt", help="Format a Chisa file into canonical style.")
     p_fmt.add_argument("file", help="Path to .chisa file (or '-' for stdin).")
     p_fmt.add_argument("-w", "--write", action="store_true", help="Write formatted output back in place.")
+    p_fmt.add_argument("--check", action="store_true", help="Exit 1 if file is not already canonically formatted.")
 
     p_ast = sub.add_parser("ast", help="Print the parsed AST as JSON.")
     p_ast.add_argument("file", help="Path to .chisa file (or '-' for stdin).")
@@ -120,7 +126,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if ns.cmd == "eval":
-            interp = Interpreter()
+            interp = Interpreter(
+                max_steps=100_000 if ns.safe else 0,
+                max_call_depth=128 if ns.safe else 256,
+                max_collection_len=50_000 if ns.safe else 0,
+                sandbox=ns.safe,
+            )
             val = interp.run(ns.code, file="<eval>")
             if val is not None:
                 print(chisa_format(val))
@@ -132,7 +143,13 @@ def main(argv: list[str] | None = None) -> int:
             s_args = list(ns.script_args or [])
             if s_args and s_args[0] == "--":
                 s_args = s_args[1:]
-            interp = Interpreter(cli_args=s_args)
+            interp = Interpreter(
+                cli_args=s_args,
+                max_steps=ns.max_steps or (100_000 if ns.safe else 0),
+                max_call_depth=128 if ns.safe else 256,
+                max_collection_len=ns.max_collection_len or (50_000 if ns.safe else 0),
+                sandbox=ns.safe,
+            )
             interp.run(src, file=fname)
             return 0
 
@@ -155,10 +172,16 @@ def main(argv: list[str] | None = None) -> int:
                     print(d.format_human(src), file=sys.stderr)
                 if not diags:
                     print(f"ok: {fname}")
-            return 1 if any(d.severity == "error" for d in diags) else 0
+            fail_sevs = ("error", "warning") if ns.strict else ("error",)
+            return 1 if any(d.severity in fail_sevs for d in diags) else 0
 
         if ns.cmd == "fmt":
             formatted = format_source(src, fname)
+            if ns.check:
+                if formatted != src.replace("\r\n", "\n"):
+                    print(f"unformatted: {fname}", file=sys.stderr)
+                    return 1
+                return 0
             if ns.write and ns.file != "-":
                 Path(ns.file).write_text(formatted, encoding="utf-8")
             else:

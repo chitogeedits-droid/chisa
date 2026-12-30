@@ -215,6 +215,15 @@ class PythonCodegen:
                 out.extend(self._block(node.else_body, depth + 1))
             return out
         if isinstance(node, A.ForStmt):
+            # O(1) memory path for range loops (no intermediate list allocation).
+            if isinstance(node.iterable, A.RangeExpr):
+                rs = self._expr(node.iterable.start, depth)
+                re_s = self._expr(node.iterable.end, depth)
+                pre = self._emit_hoisted(depth)
+                end_expr = f"_int({re_s}) + 1" if node.iterable.inclusive else f"_int({re_s})"
+                out = [*pre, f"{pad}for {self._id(node.var)} in _range(_int({rs}), {end_expr}):"]
+                out.extend(self._block(node.body, depth + 1))
+                return out
             it_s = self._expr(node.iterable, depth)
             pre = self._emit_hoisted(depth)
             tmp = self._fresh("_ch_it")

@@ -8,7 +8,8 @@ Chisa (`.chisa` / `.csa`) is a small, zero-dependency programming language built
 - **Readable pipelines:** Native `|>` pipe operator, string interpolation `"{name}"`, `match` expressions, ranges (`0..10`, `0..=10`), and first-class closures.
 - **Optional gradual types:** Annotate variables and functions (`let count: num = 0`, `fn add(a: num, b: num) -> num`) when clarity helps, or omit types for quick scripts.
 - **Runs anywhere:** Execute with the built-in interpreter or emit self-contained Python or JavaScript with zero external dependencies.
-- **AI-native tooling:** Built-in `chisa spec --json`, `chisa ast --json`, `chisa check --json`, and `chisa fmt` give agents exact grammar and structured diagnostics.
+- **Memory efficient:** Slotted tokens, AST nodes, scopes, and runtime objects; lazy `const` tracking; loop scope reuse when no closure escapes; and `O(1)` memory range loops across the interpreter, generated Python, and generated JavaScript.
+- **AI-reliable:** Built-in `chisa spec --json` (including arity, common mistakes, and diagnostic codes), `chisa ast --json`, `chisa check --strict --json` (arity checking, unreachable code, typo suggestions, and exact cross-language fix hints for `&&`, `//`, `def`, `elif`, `None`, etc.), `chisa fmt --check`, and `chisa run --safe` sandboxing.
 
 ## Quickstart
 
@@ -43,10 +44,12 @@ Check, format, inspect AST, or dump the full machine-readable spec:
 
 ```bash
 chisa check examples/structs_and_match.chisa
-chisa check examples/structs_and_match.chisa --json
-chisa fmt examples/pipeline.chisa
+chisa check examples/structs_and_match.chisa --strict --json
+chisa fmt --check examples/pipeline.chisa
+chisa run --safe examples/pipeline.chisa
 chisa ast examples/hello.chisa
 chisa spec --json
+python benchmarks/memory_bench.py
 ```
 
 ## Language Tour
@@ -101,6 +104,9 @@ result = chisa.run(
     env={"user": "alpha_user", "bonus": 21},
     functions={"double": double_host},
     max_steps=10_000,
+    max_call_depth=128,
+    max_collection_len=50_000,
+    sandbox=True,
 )
 print(result)  # 42
 ```
@@ -111,7 +117,7 @@ See [examples/embed_python.py](examples/embed_python.py) for a full example.
 
 All core language features and standard library functions share matching semantics across the interpreter, generated Python, and generated JavaScript (for example, `6 / 2` formats as `3`, `null` and `true`/`false` format consistently, and empty lists/maps are falsy). The test suite in `tests/test_chisa.py` runs programs across all three backends and asserts identical output.
 
-## Limitations in v0.1.0
+## Limitations in v0.2.0
 
 - `use "./module"` imports work in `chisa run` interpreter mode. Standalone bundling for `--target python` and `--target js` is planned next.
 - Type annotations are checked at runtime in the interpreter and validated for valid type names by `chisa check`.

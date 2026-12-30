@@ -2,63 +2,114 @@
 
 from __future__ import annotations
 
+import difflib
 from pathlib import Path
 from typing import Any, Callable
 
 from . import ast_nodes as A
 from .errors import ChisaRuntimeError, ChisaThrownValue
 from .parser import parse_source
-from .stdlib import build_builtins, chisa_format, chisa_is_truthy, matches_type_ann
+from .stdlib import SANDBOX_BLOCKED, build_builtins, chisa_format, chisa_is_truthy, matches_type_ann
+
+
+def _has_nested_fn(stmts: list[A.Node]) -> bool:
+    """Return True if any function/lambda literal can capture loop bindings."""
+    stack = list(stmts)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (A.FnDecl, A.FnExpr)):
+            return True
+        if isinstance(n, A.IfStmt):
+            for br in n.branches:
+                stack.extend(br.body)
+            stack.extend(n.else_body)
+        elif isinstance(n, (A.ForStmt, A.WhileStmt)):
+            stack.extend(n.body)
+        elif isinstance(n, A.TryStmt):
+            stack.extend(n.body)
+            stack.extend(n.catch_body)
+        elif isinstance(n, A.MatchExpr):
+            for c in n.cases:
+                stack.extend(c.body)
+        elif isinstance(n, A.LetStmt) and n.value is not None:
+            stack.append(n.value)
+        elif isinstance(n, A.AssignStmt) and n.value is not None:
+            stack.append(n.value)
+        elif isinstance(n, A.ExprStmt) and n.expr is not None:
+            stack.append(n.expr)
+        elif isinstance(n, A.CallExpr):
+            if n.callee is not None:
+                stack.append(n.callee)
+            stack.extend(n.args)
+    return False
 
 
 class _BreakSignal(Exception):
-    pass
+    __slots__ = ()
 
 
 class _ContinueSignal(Exception):
-    pass
+    __slots__ = ()
 
 
 class _ReturnSignal(Exception):
+    __slots__ = ("value",)
+
     def __init__(self, value: Any) -> None:
         self.value = value
 
 
 class Environment:
-    """Lexically scoped variable environment with const tracking."""
+    """Lexically scoped variable environment with lazy const tracking and __slots__."""
+
+    __slots__ = ("parent", "values", "consts")
 
     def __init__(self, parent: Environment | None = None) -> None:
         self.parent = parent
         self.values: dict[str, Any] = {}
-        self.consts: set[str] = set()
+        self.consts: set[str] | None = None
 
     def define(self, name: str, value: Any, *, is_const: bool = False) -> None:
         self.values[name] = value
         if is_const:
-            self.consts.add(name)
-        else:
+            if self.consts is None:
+                self.consts = {name}
+            else:
+                self.consts.add(name)
+        elif self.consts is not None:
             self.consts.discard(name)
 
     def get(self, name: str) -> tuple[bool, Any]:
-        if name in self.values:
-            return True, self.values[name]
-        if self.parent is not None:
-            return self.parent.get(name)
+        cur: Environment | None = self
+        while cur is not None:
+            if name in cur.values:
+                return True, cur.values[name]
+            cur = cur.parent
         return False, None
+
+    def all_names(self) -> list[str]:
+        seen: set[str] = set()
+        cur: Environment | None = self
+        while cur is not None:
+            seen.update(cur.values.keys())
+            cur = cur.parent
+        return sorted(seen)
 
     def assign(self, name: str, value: Any) -> str:
         """Assign to an existing binding. Returns 'ok', 'const', or 'missing'."""
-        if name in self.values:
-            if name in self.consts:
-                return "const"
-            self.values[name] = value
-            return "ok"
-        if self.parent is not None:
-            return self.parent.assign(name, value)
+        cur: Environment | None = self
+        while cur is not None:
+            if name in cur.values:
+                if cur.consts is not None and name in cur.consts:
+                    return "const"
+                cur.values[name] = value
+                return "ok"
+            cur = cur.parent
         return "missing"
 
 
 class ChisaFunction:
+    __slots__ = ("name", "params", "body", "closure", "return_type", "file")
     _is_chisa_fn = True
 
     def __init__(
@@ -82,7 +133,21 @@ class ChisaFunction:
 
 
 class Interpreter:
-    """Executes Chisa ASTs directly with zero external dependencies."""
+    """Executes Chisa ASTs directly with low memory overhead and safety limits."""
+
+    __slots__ = (
+        "globals",
+        "file",
+        "source",
+        "call_stack",
+        "_modules",
+        "_loading",
+        "_steps",
+        "max_steps",
+        "max_call_depth",
+        "max_collection_len",
+        "sandbox",
+    )
 
     def __init__(
         self,
@@ -90,6 +155,9 @@ class Interpreter:
         write_fn: Callable[[str], None] | None = None,
         cli_args: list[str] | None = None,
         max_steps: int = 0,
+        max_call_depth: int = 256,
+        max_collection_len: int = 0,
+        sandbox: bool = False,
     ) -> None:
         self.globals = Environment()
         self.file = "<stdin>"
@@ -99,6 +167,9 @@ class Interpreter:
         self._loading: set[str] = set()
         self._steps = 0
         self.max_steps = max_steps
+        self.max_call_depth = max(1, max_call_depth)
+        self.max_collection_len = max(0, max_collection_len)
+        self.sandbox = bool(sandbox)
 
         builtins = build_builtins(
             write_fn=write_fn,
@@ -106,7 +177,20 @@ class Interpreter:
             cli_args=cli_args,
         )
         for name, fn in builtins.items():
-            self.globals.define(name, fn, is_const=True)
+            if self.sandbox and name in SANDBOX_BLOCKED:
+                self.globals.define(name, self._make_blocked_fn(name), is_const=True)
+            else:
+                self.globals.define(name, fn, is_const=True)
+
+    def _make_blocked_fn(self, name: str) -> Callable[..., Any]:
+        def _blocked(*_args: Any) -> Any:
+            raise ChisaRuntimeError(
+                f"'{name}()' is disabled in sandbox mode.",
+                code="E3011",
+                file=self.file,
+                hint="Run without --safe / sandbox=True to allow host I/O.",
+            )
+        return _blocked
 
     def define_fn(self, name: str, fn: Callable[..., Any]) -> None:
         """Expose a host Python function directly to Chisa code."""
@@ -120,7 +204,7 @@ class Interpreter:
         ok, val = self.globals.get(name)
         return val if ok else default
 
-    def _err(self, node: A.Node, msg: str, code: str = "E3001", hint: str = "") -> ChisaRuntimeError:
+    def _err(self, node: A.Node, msg: str, code: str = "E3001", hint: str = "", suggestion: str = "") -> ChisaRuntimeError:
         return ChisaRuntimeError(
             msg,
             code=code,
@@ -128,6 +212,7 @@ class Interpreter:
             line=getattr(node, "line", 1),
             col=getattr(node, "col", 1),
             hint=hint,
+            suggestion=suggestion,
             source=self.source,
             stack=list(reversed(self.call_stack)),
         )
@@ -137,6 +222,14 @@ class Interpreter:
             self._steps += 1
             if self._steps > self.max_steps:
                 raise self._err(node, f"Execution exceeded step limit ({self.max_steps}).", code="E3099")
+
+    def _check_len(self, node: A.Node, size: int, label: str = "collection") -> None:
+        if self.max_collection_len > 0 and size > self.max_collection_len:
+            raise self._err(
+                node,
+                f"{label} size {size} exceeds max_collection_len ({self.max_collection_len}).",
+                code="E3098",
+            )
 
     def run(self, source: str, file: str = "<stdin>") -> Any:
         self.source = source
@@ -215,17 +308,28 @@ class Interpreter:
             return None
 
         if isinstance(node, A.ForStmt):
-            it_val = self._eval_expr(node.iterable, env)
-            if not isinstance(it_val, (list, str, dict)):
-                raise self._err(node, f"Cannot iterate over {type(it_val).__name__}.", code="E3005")
+            # O(1) memory path for `for i in a..b` (never allocates a list!).
+            if isinstance(node.iterable, A.RangeExpr):
+                rs = int(self._eval_expr(node.iterable.start, env))
+                re_val = int(self._eval_expr(node.iterable.end, env))
+                seq: Any = range(rs, re_val + (1 if node.iterable.inclusive else 0))
+            else:
+                it_val = self._eval_expr(node.iterable, env)
+                if not isinstance(it_val, (list, str, dict, range)):
+                    raise self._err(node, f"Cannot iterate over {type(it_val).__name__}.", code="E3005")
+                seq = list(it_val.keys()) if isinstance(it_val, dict) else it_val
             last: Any = None
-            seq = list(it_val.keys()) if isinstance(it_val, dict) else it_val
+            reuse_scope = not _has_nested_fn(node.body)
+            loop_env = Environment(env) if reuse_scope else None
             for item in seq:
                 self._tick(node)
-                loop_env = Environment(env)
-                loop_env.define(node.var, item)
+                cur_env = loop_env if loop_env is not None else Environment(env)
+                if reuse_scope:
+                    cur_env.values.clear()
+                    cur_env.consts = None
+                cur_env.values[node.var] = item
                 try:
-                    last = self._exec_block(node.body, loop_env)
+                    last = self._exec_block(node.body, cur_env)
                 except _ContinueSignal:
                     continue
                 except _BreakSignal:
@@ -234,10 +338,16 @@ class Interpreter:
 
         if isinstance(node, A.WhileStmt):
             last = None
+            reuse_scope = not _has_nested_fn(node.body)
+            body_env = Environment(env) if reuse_scope else None
             while chisa_is_truthy(self._eval_expr(node.cond, env)):
                 self._tick(node)
+                cur_env = body_env if body_env is not None else Environment(env)
+                if reuse_scope:
+                    cur_env.values.clear()
+                    cur_env.consts = None
                 try:
-                    last = self._exec_block(node.body, Environment(env))
+                    last = self._exec_block(node.body, cur_env)
                 except _ContinueSignal:
                     continue
                 except _BreakSignal:
@@ -398,6 +508,13 @@ class Interpreter:
                 f_env.define(p.name, val)
 
             frame = f"{fn.name} ({fn.file}:{call_node.line})"
+            if len(self.call_stack) >= self.max_call_depth:
+                raise self._err(
+                    call_node,
+                    f"Call depth exceeded max_call_depth ({self.max_call_depth}) in '{fn.name}'.",
+                    code="E3097",
+                    hint="Check for missing base case in recursive calls.",
+                )
             self.call_stack.append(frame)
             prev_file = self.file
             self.file = fn.file
@@ -442,23 +559,25 @@ class Interpreter:
         if isinstance(node, A.Ident):
             ok, val = env.get(node.name)
             if not ok:
-                raise self._err(
-                    node,
-                    f"Undefined variable '{node.name}'.",
-                    code="E3002",
-                    hint=f"Check spelling or declare with: let {node.name} = ...",
-                )
+                matches = difflib.get_close_matches(node.name, env.all_names(), n=1, cutoff=0.72)
+                sug = matches[0] if matches else ""
+                hint = f"Did you mean '{sug}'?" if sug else f"Check spelling or declare with: let {node.name} = ..."
+                raise self._err(node, f"Undefined variable '{node.name}'.", code="E3002", hint=hint, suggestion=sug)
             return val
 
         if isinstance(node, A.ListExpr):
+            self._check_len(node, len(node.items), "list")
             return [self._eval_expr(x, env) for x in node.items]
 
         if isinstance(node, A.MapExpr):
+            self._check_len(node, len(node.entries), "map")
             return {e.key: self._eval_expr(e.value, env) for e in node.entries}
 
         if isinstance(node, A.RangeExpr):
             s = int(self._eval_expr(node.start, env))
             e = int(self._eval_expr(node.end, env))
+            span = max(0, (e + (1 if node.inclusive else 0)) - s)
+            self._check_len(node, span, "range")
             return list(range(s, e + 1 if node.inclusive else e))
 
         if isinstance(node, A.UnaryExpr):

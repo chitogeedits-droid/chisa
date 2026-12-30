@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 
-@dataclass
+@dataclass(slots=True)
 class Diagnostic:
     severity: str  # "error" | "warning"
     code: str
@@ -15,6 +15,7 @@ class Diagnostic:
     line: int = 1
     col: int = 1
     hint: str = ""
+    suggestion: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -27,6 +28,8 @@ class Diagnostic:
         }
         if self.hint:
             d["hint"] = self.hint
+        if self.suggestion:
+            d["suggestion"] = self.suggestion
         return d
 
     def format_human(self, source: str = "") -> str:
@@ -63,6 +66,7 @@ class ChisaError(Exception):
         line: int = 1,
         col: int = 1,
         hint: str = "",
+        suggestion: str = "",
         source: str = "",
         stack: list[str] | None = None,
     ) -> None:
@@ -75,6 +79,7 @@ class ChisaError(Exception):
             line=line,
             col=col,
             hint=hint,
+            suggestion=suggestion,
         )
         self.source = source
         self.stack = list(stack or [])
