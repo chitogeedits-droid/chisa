@@ -1,0 +1,32 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "body": ["fn ${1:name}(${2:params}) -> ${3:any}", "  ${0}", "end"],
+    "description": "Declare a Chisa function"
+  },
+  "Arrow function": {
+    "prefix": "fna",
+    "body": ["fn ${1:name}(${2:x}) => ${0}"],
+    "description": "Declare a single-expression Chisa function"
+  },
+  "If / else": {
+    "prefix": "if",
+    "body": ["if ${1:cond}", "  ${2}", "else", "  ${0}", "end"],
+    "description": "If/else block closed with end"
+  },
+  "For range": {
+    "prefix": "for",
+    "body": ["for ${1:i} in ${2:0}..${3:10}", "  ${0}", "end"],
+    "description": "O(1)-memory range loop"
+  },
+  "Match": {
+    "prefix": "match",
+    "body": ["match ${1:value}", "  case ${2:pattern} => ${3:result}", "  case _ => ${0}", "end"],
+    "description": "Match expression"
+  },
+  "Try / catch": {
+    "prefix": "try",
+    "body": ["try", "  ${1}", "catch err", "  say(\"error:\", err)", "end"],
+    "description": "Try/catch error handling block"
+  }
+}

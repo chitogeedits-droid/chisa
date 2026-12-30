@@ -165,15 +165,34 @@ class Parser:
             return A.AssignStmt(line=op_tok.line, col=op_tok.col, target=expr, value=val, op=_ASSIGN_OPS[op_tok.kind])
         return A.ExprStmt(line=expr.line, col=expr.col, expr=expr)
 
+    def _parse_type_expr(self) -> str:
+        """Parse simple, optional (T?), union (A | B), or generic (list[T], map[K, V]) types."""
+        parts: list[str] = []
+        while True:
+            t = self._cur()
+            if t.kind not in ("IDENT", "FN", "NULL"):
+                raise self._err(t, f"Expected type name, got {t.raw or t.kind!r}.", code="E2005")
+            self._advance()
+            atom = str(t.raw or t.value)
+            if self._cur().kind == "LBRACKET":
+                self._advance()
+                args = [self._parse_type_expr()]
+                while self._match("COMMA"):
+                    args.append(self._parse_type_expr())
+                self._expect("RBRACKET", "Expected ']' to close generic type arguments.")
+                atom = f"{atom}[{', '.join(args)}]"
+            if self._match("QUESTION"):
+                atom = f"{atom}?"
+            parts.append(atom)
+            if not self._match("BAR"):
+                break
+        return " | ".join(parts)
+
     def _parse_type_ann(self) -> str | None:
         if self._cur().kind != "COLON":
             return None
         self._advance()
-        t = self._cur()
-        if t.kind in ("IDENT", "FN", "NULL"):
-            self._advance()
-            return str(t.raw or t.value)
-        raise self._err(t, f"Expected type name after ':', got {t.raw or t.kind!r}.", code="E2005")
+        return self._parse_type_expr()
 
     def _parse_let(self) -> A.LetStmt:
         kw = self._advance()
@@ -214,11 +233,7 @@ class Parser:
     def _parse_return_type(self) -> str | None:
         if not self._match("ARROW"):
             return None
-        t = self._cur()
-        if t.kind in ("IDENT", "FN", "NULL"):
-            self._advance()
-            return str(t.raw or t.value)
-        raise self._err(t, f"Expected return type after '->', got {t.raw or t.kind!r}.", code="E2005")
+        return self._parse_type_expr()
 
     def _parse_fn_decl(self) -> A.FnDecl:
         kw = self._advance()

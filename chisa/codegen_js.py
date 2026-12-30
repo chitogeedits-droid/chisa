@@ -163,6 +163,31 @@ const flatten = xs => xs.reduce((acc, x) => Array.isArray(x) ? acc.concat(x) : (
 const get = (m, k, d = null) => (m && typeof m === "object" && Object.prototype.hasOwnProperty.call(m, String(k))) ? m[String(k)] : d;
 const merge = (a, b) => Object.assign({}, a, b);
 const http_get = () => { throw new Error("http_get() is only available in Python/interpreter runtimes."); };
+const path_join = (...ps) => ps.map(String).join("/").replace(/\/+/g, "/");
+const path_dir = p => { const s = String(p).replace(/\\/g, "/"); const i = s.lastIndexOf("/"); return i <= 0 ? (i === 0 ? "/" : ".") : s.slice(0, i); };
+const path_base = p => { const s = String(p).replace(/\\/g, "/"); const i = s.lastIndexOf("/"); return i < 0 ? s : s.slice(i + 1); };
+const path_ext = p => { const b = path_base(p); const i = b.lastIndexOf("."); return i <= 0 ? "" : b.slice(i); };
+const time_ms = () => Date.now();
+const parse_iso = s => Date.parse(String(s)) / 1000;
+const __c_log = (lvl, msg, f = null) => { const ts = new Date().toISOString().replace(/\.\d{3}Z$/, "Z"); const line = (f && typeof f === "object") ? JSON.stringify({ ts, level: lvl, msg: String(msg), ...f }) : `[${ts}] ${lvl.toUpperCase()}: ${msg}`; if (typeof process !== "undefined" && process.stderr) process.stderr.write(line + "\n"); else console.error(line); };
+const log_info = (m, f = null) => __c_log("info", m, f);
+const log_warn = (m, f = null) => __c_log("warn", m, f);
+const log_error = (m, f = null) => __c_log("error", m, f);
+const list_dir = (p = ".") => { if (!__c_fs) throw new Error("list_dir unavailable in this runtime"); return __c_fs.readdirSync(String(p)).sort(); };
+const make_dir = p => { if (!__c_fs) throw new Error("make_dir unavailable in this runtime"); __c_fs.mkdirSync(String(p), { recursive: true }); return true; };
+const remove_file = p => { if (!__c_fs) throw new Error("remove_file unavailable in this runtime"); __c_fs.rmSync(String(p), { recursive: true, force: true }); return true; };
+const is_file = p => __c_fs ? (__c_fs.existsSync(String(p)) && __c_fs.statSync(String(p)).isFile()) : false;
+const is_dir = p => __c_fs ? (__c_fs.existsSync(String(p)) && __c_fs.statSync(String(p)).isDirectory()) : false;
+const http_request = () => { throw new Error("http_request() is only available in Python/interpreter runtimes."); };
+const http_post = () => { throw new Error("http_post() is only available in Python/interpreter runtimes."); };
+const run_cmd = () => { throw new Error("run_cmd() is only available in Python/interpreter runtimes."); };
+const db_open = () => { throw new Error("db_open() is only available in Python/interpreter runtimes."); };
+const db_exec = () => { throw new Error("db_exec() is only available in Python/interpreter runtimes."); };
+const db_query = () => { throw new Error("db_query() is only available in Python/interpreter runtimes."); };
+const db_close = () => { throw new Error("db_close() is only available in Python/interpreter runtimes."); };
+const spawn = () => { throw new Error("spawn() is only available in Python/interpreter runtimes."); };
+const await_task = () => { throw new Error("await_task() is only available in Python/interpreter runtimes."); };
+const await_all = () => { throw new Error("await_all() is only available in Python/interpreter runtimes."); };
 '''
 
 _JS_ML_PRELUDE = r'''// Chisa ML runtime (zero-dependency JS)

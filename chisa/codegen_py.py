@@ -6,9 +6,82 @@ import json
 import keyword
 
 from . import ast_nodes as A
-from .bundler import bundle_program, collect_called_names, has_nested_fn
+from .bundler import bundle_program, collect_called_names, has_loop_exit, has_nested_fn
 from .parser import parse_source
 
+
+_EXT_NAMES = frozenset({
+    "list_dir", "make_dir", "remove_file", "is_file", "is_dir",
+    "path_join", "path_dir", "path_base", "path_ext", "time_ms", "parse_iso",
+    "http_request", "http_post", "log_info", "log_warn", "log_error",
+    "run_cmd", "db_open", "db_exec", "db_query", "db_close", "spawn", "await_task", "await_all",
+})
+
+_PY_EXT_PRELUDE = '''
+import shutil as _shutil, sqlite3 as _sqlite3, subprocess as _subprocess
+from concurrent.futures import ThreadPoolExecutor as _TPE
+_ch_dbs, _ch_ndb, _ch_tasks, _ch_ntask, _ch_pool = {}, 1, {}, 1, None
+def __c_log(lvl, msg, fields=None):
+    ts = _dt.datetime.now(tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _sys.stderr.write((_json.dumps({"ts": ts, "level": lvl, "msg": _str(msg), **fields}, separators=(",", ":")) if isinstance(fields, _dict) else f"[{ts}] {lvl.upper()}: {msg}") + "\\n")
+def __c_piso(s):
+    t = _str(s).strip()
+    if t.endswith("Z"): t = t[:-1] + "+00:00"
+    d = _dt.datetime.fromisoformat(t)
+    return (d.replace(tzinfo=_dt.timezone.utc) if d.tzinfo is None else d).timestamp()
+def __c_hreq(method, url, body=None, headers=None, timeout=15):
+    u = _str(url).strip()
+    if not (u.startswith("http://") or u.startswith("https://")): raise ValueError("Only http:// and https:// URLs permitted.")
+    h = {_str(k): _str(v) for k, v in headers.items()} if isinstance(headers, _dict) else {}
+    data = None if body is None else (_json.dumps(body).encode("utf-8") if isinstance(body, (_dict, _list)) else _str(body).encode("utf-8"))
+    if isinstance(body, (_dict, _list)): h.setdefault("Content-Type", "application/json")
+    req = _urlreq.Request(u, data=data, headers=h, method=_str(method).upper())
+    with _urlreq.urlopen(req, timeout=_float(__c_num(timeout))) as r:
+        return {"status": _int(r.status), "headers": {k.lower(): v for k, v in r.headers.items()}, "body": r.read(5242880).decode("utf-8", errors="replace")}
+def __c_rcmd(argv, timeout=15):
+    if not isinstance(argv, _list) or not argv or not all(isinstance(a, _str) for a in argv): raise ValueError("run_cmd() requires non-empty list of strings.")
+    r = _subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=_float(__c_num(timeout)))
+    return {"code": _int(r.returncode), "stdout": r.stdout, "stderr": r.stderr}
+def __c_dbo(p=":memory:"):
+    global _ch_ndb
+    c = _sqlite3.connect(_str(p)); c.row_factory = _sqlite3.Row
+    i = _ch_ndb; _ch_ndb += 1; _ch_dbs[i] = c; return i
+def __c_dbe(i, sql, params=None):
+    c = _ch_dbs[_int(i)]; cur = c.execute(_str(sql), tuple(params) if isinstance(params, _list) else ()); c.commit(); return _int(cur.rowcount)
+def __c_dbq(i, sql, params=None):
+    return [_dict(r) for r in _ch_dbs[_int(i)].execute(_str(sql), tuple(params) if isinstance(params, _list) else ()).fetchall()]
+def __c_dbc(i):
+    c = _ch_dbs.pop(_int(i), None)
+    if c is None: return False
+    c.close(); return True
+def __c_sp(fn, args=None):
+    global _ch_pool, _ch_ntask
+    if _ch_pool is None: _ch_pool = _TPE(max_workers=4)
+    tid = _ch_ntask; _ch_ntask += 1; _ch_tasks[tid] = _ch_pool.submit(fn, *(args or [])); return tid
+globals().update({
+    "list_dir": lambda p=".": _sorted(e.name for e in _pathlib.Path(_str(p)).iterdir()),
+    "make_dir": lambda p: (_pathlib.Path(_str(p)).mkdir(parents=True, exist_ok=True), True)[1],
+    "remove_file": lambda p: (_shutil.rmtree(p) if _pathlib.Path(_str(p)).is_dir() else _pathlib.Path(_str(p)).unlink(missing_ok=True), True)[1],
+    "is_file": lambda p: _pathlib.Path(_str(p)).is_file(),
+    "is_dir": lambda p: _pathlib.Path(_str(p)).is_dir(),
+    "path_join": lambda *ps: _str(_pathlib.Path(*[_str(x) for x in ps])).replace("\\\\", "/"),
+    "path_dir": lambda p: _str(_pathlib.Path(_str(p)).parent).replace("\\\\", "/"),
+    "path_base": lambda p: _pathlib.Path(_str(p)).name,
+    "path_ext": lambda p: _pathlib.Path(_str(p)).suffix,
+    "time_ms": lambda: _int(_time.time() * 1000),
+    "parse_iso": __c_piso,
+    "http_request": __c_hreq,
+    "http_post": lambda u, b="", h=None, t=15: __c_hreq("POST", u, b, h, t)["body"],
+    "log_info": lambda m, f=None: __c_log("info", m, f),
+    "log_warn": lambda m, f=None: __c_log("warn", m, f),
+    "log_error": lambda m, f=None: __c_log("error", m, f),
+    "run_cmd": __c_rcmd,
+    "db_open": __c_dbo, "db_exec": __c_dbe, "db_query": __c_dbq, "db_close": __c_dbc,
+    "spawn": __c_sp,
+    "await_task": lambda tid, t=30: _ch_tasks.pop(_int(tid)).result(timeout=_float(__c_num(t))),
+    "await_all": lambda tids, t=30: [_ch_tasks.pop(_int(x)).result(timeout=_float(__c_num(t))) for x in tids],
+})
+'''
 
 _ML_NAMES = frozenset({
     "ml_backend", "set_backend", "seed", "shuffle", "batch", "tensor", "zeros", "ones", "randn",
@@ -42,6 +115,8 @@ def __c_fmt(v):
         return "[" + ", ".join(_json.dumps(x, ensure_ascii=False) if isinstance(x, _str) else __c_fmt(x) for x in v) + "]"
     if isinstance(v, _dict):
         return "{" + ", ".join(f"{_json.dumps(_str(k), ensure_ascii=False)}: {_json.dumps(x, ensure_ascii=False) if isinstance(x, _str) else __c_fmt(x)}" for k, x in v.items()) + "}"
+    if hasattr(v, "to_list") and hasattr(v, "shape"):
+        return __c_fmt(v.to_list())
     if callable(v): return "<fn>"
     return _str(v)
 
@@ -348,6 +423,8 @@ class PythonCodegen:
         self.file = file
         self._tmp = 0
         self._hoisted: list[str] = []
+        self.line_map: dict[int, int] = {}
+        self._emit_line = 0
 
     def _fresh(self, prefix: str = "_ch_t") -> str:
         self._tmp += 1
@@ -359,8 +436,11 @@ class PythonCodegen:
         return name
 
     def generate(self, prog: A.Program) -> str:
+        used = collect_called_names(prog)
         lines: list[str] = [_PY_PRELUDE.rstrip()]
-        if collect_called_names(prog) & _ML_NAMES:
+        if used & _EXT_NAMES:
+            lines.append(_PY_EXT_PRELUDE.rstrip())
+        if used & _ML_NAMES:
             lines.append(_PY_ML_PRELUDE.rstrip())
         lines.append("")
         for s in prog.body:
@@ -438,7 +518,7 @@ class PythonCodegen:
             return out
         if isinstance(node, A.ForStmt):
             # Capture per-iteration loop variable cleanly when a nested closure appears in the body.
-            has_clos = has_nested_fn(node.body)
+            has_clos = has_nested_fn(node.body) and not has_loop_exit(node.body)
             lv = self._id(node.var)
             if isinstance(node.iterable, A.RangeExpr):
                 rs = self._expr(node.iterable.start, depth)
@@ -532,8 +612,8 @@ class PythonCodegen:
         if isinstance(node, A.RangeExpr):
             s = self._expr(node.start, depth)
             e = self._expr(node.end, depth)
-            end_expr = f"int({e}) + 1" if node.inclusive else f"int({e})"
-            return f"list(range(int({s}), {end_expr}))"
+            end_expr = f"_int({e}) + 1" if node.inclusive else f"_int({e})"
+            return f"_list(_range(_int({s}), {end_expr}))"
         if isinstance(node, A.UnaryExpr):
             op = self._expr(node.operand, depth)
             if node.op == "not":

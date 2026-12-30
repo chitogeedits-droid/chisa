@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a compiler, runtime, type-checker, package-manager, or tooling bug.
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Chisa version & Python/Node versions
+      placeholder: chisa 0.6.0-alpha.1 | Python 3.11 | Node 22
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Paste a short `.chisa` snippet and command.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual output
+    validations:
+      required: true

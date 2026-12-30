@@ -18,6 +18,7 @@ _SINGLE_CHAR: dict[str, str] = {
     ";": "SEMI",
     "%": "PERCENT",
     "?": "QUESTION",
+    "|": "BAR",
 }
 
 _TWO_CHAR: dict[str, str] = {

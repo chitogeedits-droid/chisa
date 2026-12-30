@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to Chisa follow [Semantic Versioning](https://semver.org/). Alpha releases (`-alpha.N`) are kept separate from stable `1.0.0`.
+
+## [0.6.0-alpha.1] - 2026-12-30
+
+### Security
+- Closed sandbox escape where `use` imports bypassed `--safe` and `allowed_paths` (`E3011` / `E3012`).
+- Added `chisa.security.SecurityPolicy` with `timeout_sec` (`E3096`), `allowed_paths` traversal/symlink guards (`E3012`), `allow_net` / scheme & size limits (`E3013`, `max_http_bytes`), `max_file_bytes`, and opt-in `allow_process` with `shell=False` list-only `run_cmd` (`E3014`).
+- Package extraction rejects absolute paths, `..` traversal, symlinks, hardlinks, device nodes, and lifecycle install scripts.
+
+### Added
+- Gradual type system module (`chisa/types.py`): optional (`T?`), union (`A | B`), and generic container (`list[T]`, `map[K, V]`) parsing, static checking, and runtime validation.
+- Extended standard library (`chisa/stdlib_ext.py`): filesystem helpers (`list_dir`, `make_dir`, `remove_file`, `is_file`, `is_dir`, `path_join`, `path_dir`, `path_base`, `path_ext`), datetime (`time_ms`, `parse_iso`), HTTP (`http_request`, `http_post`), structured logging (`log_info`, `log_warn`, `log_error`), list-argv `run_cmd`, parameterized SQLite (`db_open`, `db_exec`, `db_query`, `db_close`), and thread-pool concurrency (`spawn`, `await_task`, `await_all`).
+- Zero-dependency package manager (`chisa/pkg.py`, `chisa pkg ...`): SemVer solver, conflict detection, canonical SHA-256 `chisa.lock`, reproducible `.chpkg.tar.gz` packer, local/HTTPS registry index client, advisory audit, and `chisa_modules/` import resolution.
+- Full LSP upgrades (`textDocument/definition`, `textDocument/documentSymbol`, `textDocument/rename`, identifier-span diagnostic ranges) and VS Code LSP client (`editors/vscode/extension.js` + snippets).
+- CLI commands `chisa lint`, `chisa pkg`, security flags (`--timeout`, `--allow-path`, `--no-net`, `--allow-process`), and REPL commands (`:help`, `:clear`, `:ast`, `:check`, `:py`, `:js`).
+- Reproducible multi-runtime benchmark suite (`benchmarks/bench_suite.py`) comparing Chisa interp, fast compiled, Python target, JS target, native Python, and native JS.
+- Full 20-topic documentation suite (`docs/`), governance files (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `ROADMAP.md`), issue/PR templates, and expanded test suite (`tests/test_v6_production.py`).
+
+### Fixed
+- `bundler.py`: Full recursive AST child traversal fixing missed nested `const`/type contracts (e.g., inside `BinaryExpr`, `InterpString`, `ThrowStmt`) and nested `use` bundling inside `if`/`fn`/`for`/`while`/`try`.
+- `codegen_py.py`: Fixed `RangeExpr` using `_list(_range(_int(...)))` instead of shadowable `list`/`range`/`int`, added `_ChTensor` formatting in `__c_fmt`, prevented closure-wrapper transform from breaking `break`/`continue`/`return` inside loops, and improved inner-function line mapping.
+- `formatter.py`: Propagated `depth` into nested expressions (`match`, `fn`, literals).
+- `__init__.py`: Added bounded SHA-256 compiled-code cache (`_COMPILE_CACHE_MAX = 64`) and guaranteed cleanup of SQLite/thread handles.
+
+## [0.5.0] - 2026-12-30
+- Added stdio LSP server (`chisa lsp`), VS Code grammar scaffold, PyTorch optional GPU backend (`set_backend`), `accuracy`, `save_model`, `load_model`, and full standalone Python/JS ML/MLP parity.
+
+## [0.4.0] - 2026-12-30
+- Added nested fast-path contract checks, line mapping, static type checking (`E4008`, `W4004`), standalone `use` bundling, optional NumPy ML backend, `train_mlp`/`predict_mlp`/`standardize`, and regex/datetime/HTTP/collection helpers.
+
+## [0.3.0] - 2026-12-30
+- Switched default execution to in-process native CPython compilation (`--engine fast`, 9.9x faster than AST interpreter) and added deterministic ML tensor core.
+
+## [0.2.0] - 2026-12-30
+- Added slotted AST/tokens/scopes, O(1) range loops, cross-language diagnostic suggestions, `--strict`, `fmt --check`, and `--safe` sandbox.
+
+## [0.1.0] - 2026-12-30
+- Initial open-source release with interpreter, Python 3 transpiler, ES6+ JS transpiler, checker, formatter, AST JSON, and spec JSON.

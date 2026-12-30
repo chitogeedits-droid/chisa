@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import difflib
 from pathlib import Path
+import time
 from typing import Any, Callable
 
 from . import ast_nodes as A
-from .bundler import has_nested_fn as _has_nested_fn
+from .bundler import has_nested_fn as _has_nested_fn, resolve_module_path
 from .errors import ChisaRuntimeError, ChisaThrownValue
 from .parser import parse_source
+from .security import SecurityPolicy, deadline_from_policy, resolve_checked_path
 from .stdlib import SANDBOX_BLOCKED, build_builtins, chisa_format, chisa_is_truthy, matches_type_ann
 
 
@@ -112,6 +114,9 @@ class Interpreter:
         "_modules",
         "_loading",
         "_steps",
+        "_deadline",
+        "_handles",
+        "policy",
         "max_steps",
         "max_call_depth",
         "max_collection_len",
@@ -127,6 +132,7 @@ class Interpreter:
         max_call_depth: int = 256,
         max_collection_len: int = 0,
         sandbox: bool = False,
+        policy: SecurityPolicy | None = None,
     ) -> None:
         self.globals = Environment()
         self.file = "<stdin>"
@@ -135,21 +141,50 @@ class Interpreter:
         self._modules: dict[str, dict[str, Any]] = {}
         self._loading: set[str] = set()
         self._steps = 0
-        self.max_steps = max_steps
-        self.max_call_depth = max(1, max_call_depth)
-        self.max_collection_len = max(0, max_collection_len)
-        self.sandbox = bool(sandbox)
+        self._handles: dict[str, Any] = {}
+        if policy is not None:
+            self.policy = policy
+        else:
+            self.policy = SecurityPolicy(
+                sandbox=bool(sandbox),
+                max_steps=max_steps,
+                max_call_depth=max(1, max_call_depth),
+                max_collection_len=max(0, max_collection_len),
+            )
+        self._deadline = 0.0
+        self.max_steps = self.policy.max_steps
+        self.max_call_depth = max(1, self.policy.max_call_depth)
+        self.max_collection_len = max(0, self.policy.max_collection_len)
+        self.sandbox = bool(self.policy.sandbox)
 
         builtins = build_builtins(
             write_fn=write_fn,
             call_fn=self._call_value_simple,
             cli_args=cli_args,
+            policy=self.policy,
+            base_dir_fn=lambda: Path(self.file).resolve().parent if self.file not in ("<stdin>", "<eval>", "<repl>") else Path.cwd(),
+            file_fn=lambda: self.file,
+            handles_out=self._handles,
         )
         for name, fn in builtins.items():
             if self.sandbox and name in SANDBOX_BLOCKED:
                 self.globals.define(name, self._make_blocked_fn(name), is_const=True)
             else:
                 self.globals.define(name, fn, is_const=True)
+
+    def close(self) -> None:
+        """Close any open SQLite connections or worker thread pools created during execution."""
+        for conn in list(self._handles.get("dbs", {}).values()):
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if isinstance(self._handles.get("dbs"), dict):
+            self._handles["dbs"].clear()
+        pool = self._handles.get("pool")
+        if pool is not None:
+            pool.shutdown(wait=False)
+            self._handles["pool"] = None
 
     def _make_blocked_fn(self, name: str) -> Callable[..., Any]:
         def _blocked(*_args: Any) -> Any:
@@ -191,6 +226,8 @@ class Interpreter:
             self._steps += 1
             if self._steps > self.max_steps:
                 raise self._err(node, f"Execution exceeded step limit ({self.max_steps}).", code="E3099")
+        if self._deadline > 0.0 and time.monotonic() > self._deadline:
+            raise self._err(node, f"Execution timed out ({self.policy.timeout_sec}s).", code="E3096")
 
     def _check_len(self, node: A.Node, size: int, label: str = "collection") -> None:
         if self.max_collection_len > 0 and size > self.max_collection_len:
@@ -203,6 +240,7 @@ class Interpreter:
     def run(self, source: str, file: str = "<stdin>") -> Any:
         self.source = source
         self.file = file
+        self._deadline = deadline_from_policy(self.policy)
         prog = parse_source(source, file)
         last: Any = None
         try:
@@ -220,6 +258,8 @@ class Interpreter:
                 source=self.source,
                 stack=list(reversed(self.call_stack)),
             ) from exc
+        finally:
+            self._deadline = 0.0
         return last
 
     def eval_expr_source(self, source: str, file: str = "<eval>") -> Any:
@@ -407,17 +447,16 @@ class Interpreter:
         raise self._err(node, "Invalid assignment target.")
 
     def _exec_use(self, node: A.UseStmt, env: Environment) -> Any:
+        if self.sandbox:
+            raise self._err(
+                node,
+                f"Module import '{node.path}' is disabled in sandbox mode.",
+                code="E3011",
+                hint="Disable --safe / sandbox=True or bundle modules ahead of time.",
+            )
         raw_path = node.path
-        base = Path(self.file).resolve().parent if self.file not in ("<stdin>", "<eval>") else Path.cwd()
-        cand = Path(raw_path)
-        if not cand.is_absolute():
-            cand = (base / raw_path)
-        if cand.suffix == "":
-            for ext in (".chisa", ".csa"):
-                if cand.with_suffix(ext).is_file():
-                    cand = cand.with_suffix(ext)
-                    break
-        resolved = cand.resolve()
+        cand = resolve_module_path(raw_path, self.file)
+        resolved = resolve_checked_path(str(cand), self.policy, file=self.file)
         if not resolved.is_file():
             raise self._err(node, f"Module not found: {raw_path!r}.", code="E3008")
         key = str(resolved)

@@ -35,22 +35,22 @@ def _fmt_stmt(node: A.Node, depth: int) -> str:
     if isinstance(node, A.LetStmt):
         kw = "const" if node.is_const else "let"
         ann = f": {node.type_ann}" if node.type_ann else ""
-        return f"{pad}{kw} {node.name}{ann} = {_fmt_expr(node.value)}"
+        return f"{pad}{kw} {node.name}{ann} = {_fmt_expr(node.value, depth)}"
     if isinstance(node, A.AssignStmt):
-        return f"{pad}{_fmt_expr(node.target)} {node.op} {_fmt_expr(node.value)}"
+        return f"{pad}{_fmt_expr(node.target, depth)} {node.op} {_fmt_expr(node.value, depth)}"
     if isinstance(node, A.ExprStmt):
-        return f"{pad}{_fmt_expr(node.expr)}"
+        return f"{pad}{_fmt_expr(node.expr, depth)}"
     if isinstance(node, A.FnDecl):
         ret = f" -> {node.return_type}" if node.return_type else ""
         head = f"{pad}fn {node.name}({_fmt_params(node.params)}){ret}"
         if len(node.body) == 1 and isinstance(node.body[0], A.ReturnStmt) and node.body[0].value is not None:
-            body_s = _fmt_expr(node.body[0].value)
+            body_s = _fmt_expr(node.body[0].value, depth)
             if len(head) + len(body_s) < 88 and "\n" not in body_s:
                 return f"{head} => {body_s}"
         body = [_fmt_stmt(s, depth + 1) for s in node.body]
         return "\n".join([head, *body, f"{pad}end"])
     if isinstance(node, A.ReturnStmt):
-        return f"{pad}return" if node.value is None else f"{pad}return {_fmt_expr(node.value)}"
+        return f"{pad}return" if node.value is None else f"{pad}return {_fmt_expr(node.value, depth)}"
     if isinstance(node, A.IfStmt):
         out: list[str] = []
         for idx, br in enumerate(node.branches):
@@ -161,7 +161,7 @@ def _fmt_expr(node: A.Node | None, depth: int = 0) -> str:
         for c in node.cases:
             pat = "_" if c.pattern is None else _fmt_expr(c.pattern)
             if c.is_expr:
-                out.append(f"{pad}  case {pat} => {_fmt_expr(c.body[0])}")
+                out.append(f"{pad}  case {pat} => {_fmt_expr(c.body[0], depth + 1)}")
             else:
                 out.append(f"{pad}  case {pat}")
                 out.extend(_fmt_stmt(s, depth + 2) for s in c.body)

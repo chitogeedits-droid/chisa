@@ -14,6 +14,9 @@ from typing import Any, Callable
 import urllib.request
 
 from . import ml as _ml
+from .security import SecurityPolicy, resolve_checked_path, validate_http_url
+from .stdlib_ext import EXT_ARITY, EXT_SANDBOX_BLOCKED, EXT_SIGNATURES, build_ext_builtins
+from .types import match_runtime_value
 
 
 def chisa_format(val: Any) -> str:
@@ -78,15 +81,7 @@ def chisa_type(val: Any) -> str:
 
 
 def matches_type_ann(val: Any, ann: str) -> bool:
-    if ann == "any":
-        return True
-    if ann == "num":
-        return isinstance(val, (int, float)) and not isinstance(val, bool)
-    if ann == "int":
-        return isinstance(val, int) and not isinstance(val, bool)
-    if ann == "float":
-        return isinstance(val, float) or (isinstance(val, int) and not isinstance(val, bool))
-    return chisa_type(val) == ann
+    return match_runtime_value(val, ann, chisa_type)
 
 
 def _num(x: Any) -> int | float:
@@ -214,6 +209,7 @@ BUILTIN_SIGNATURES: dict[str, str] = {
     "train_linear": "train_linear(X, y, lr = 0.05, epochs = 200) -> map",
     "train_mlp": "train_mlp(X, y, hidden = 8, lr = 0.05, epochs = 300) -> map",
     "predict_mlp": "predict_mlp(model, x) -> float | list",
+    **EXT_SIGNATURES,
 }
 
 BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
@@ -312,6 +308,7 @@ BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
     "train_linear": (2, 4),
     "train_mlp": (2, 5),
     "predict_mlp": (2, 2),
+    **EXT_ARITY,
 }
 
 SANDBOX_BLOCKED: frozenset[str] = frozenset({
@@ -325,7 +322,7 @@ SANDBOX_BLOCKED: frozenset[str] = frozenset({
     "http_get",
     "save_model",
     "load_model",
-})
+}) | EXT_SANDBOX_BLOCKED
 
 
 def build_builtins(
@@ -333,9 +330,16 @@ def build_builtins(
     write_fn: Callable[[str], None] | None = None,
     call_fn: Callable[[Any, list[Any]], Any],
     cli_args: list[str] | None = None,
+    policy: SecurityPolicy | None = None,
+    base_dir_fn: Callable[[], Path | None] | None = None,
+    file_fn: Callable[[], str] | None = None,
+    handles_out: dict[str, Any] | None = None,
 ) -> dict[str, Callable[..., Any]]:
     emit = write_fn or (lambda s: sys.stdout.write(s))
     argv = list(cli_args or [])
+    pol = policy or SecurityPolicy()
+    bdir = base_dir_fn or (lambda: None)
+    fget = file_fn or (lambda: "<stdin>")
     ml_state = _ml.MlState(42)
 
     def _say(*vals: Any) -> None:
@@ -400,10 +404,32 @@ def build_builtins(
         d = int(digits)
         return round(_num(x)) if d == 0 else round(float(_num(x)), d)
 
+    def _read_file(path: Any) -> str:
+        p = resolve_checked_path(str(path), pol, base_dir=bdir(), file=fget())
+        data = p.read_bytes()
+        if len(data) > pol.max_file_bytes:
+            raise ValueError(f"File exceeds max_file_bytes ({pol.max_file_bytes}).")
+        return data.decode("utf-8")
+
     def _write_file(path: Any, text: Any) -> None:
-        p = Path(str(path))
+        raw = str(text).encode("utf-8")
+        if len(raw) > pol.max_file_bytes:
+            raise ValueError(f"Write payload exceeds max_file_bytes ({pol.max_file_bytes}).")
+        p = resolve_checked_path(str(path), pol, base_dir=bdir(), file=fget())
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(str(text), encoding="utf-8")
+        p.write_bytes(raw)
+
+    def _exists(path: Any) -> bool:
+        p = resolve_checked_path(str(path), pol, base_dir=bdir(), file=fget())
+        return p.exists()
+
+    def _save_model(model: Any, path: Any) -> str:
+        p = resolve_checked_path(str(path), pol, base_dir=bdir(), file=fget())
+        return _ml.save_model(model, p)
+
+    def _load_model(path: Any) -> Any:
+        p = resolve_checked_path(str(path), pol, base_dir=bdir(), file=fget())
+        return _ml.load_model(p)
 
     def _exit(code: Any = 0) -> None:
         raise SystemExit(int(code))
@@ -439,13 +465,24 @@ def build_builtins(
         return out
 
     def _http_get(url: Any, timeout: Any = 15) -> str:
-        u = str(url)
-        if not (u.startswith("http://") or u.startswith("https://")):
-            raise ValueError("http_get() only allows http:// or https:// URLs.")
-        with urllib.request.urlopen(u, timeout=float(_num(timeout))) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+        u = validate_http_url(str(url), pol, file=fget())
+        t_out = min(60.0, max(0.1, float(_num(timeout))))
+        with urllib.request.urlopen(u, timeout=t_out) as resp:
+            raw = resp.read(pol.max_http_bytes + 1)
+            if len(raw) > pol.max_http_bytes:
+                raise ValueError(f"HTTP response exceeds max_http_bytes ({pol.max_http_bytes}).")
+            return raw.decode("utf-8", errors="replace")
 
-    return {
+    ext_builtins, ext_handles = build_ext_builtins(
+        policy=pol,
+        call_fn=call_fn,
+        base_dir_fn=bdir,
+        file_fn=fget,
+    )
+    if handles_out is not None:
+        handles_out.update(ext_handles)
+
+    core: dict[str, Callable[..., Any]] = {
         "say": _say,
         "print": _say,
         "input": lambda prompt="": input(str(prompt)),
@@ -485,9 +522,9 @@ def build_builtins(
         "slice": _slice,
         "to_json": lambda x: json.dumps(x, separators=(",", ":"), ensure_ascii=False),
         "from_json": lambda s: json.loads(str(s)),
-        "read_file": lambda path: Path(str(path)).read_text(encoding="utf-8"),
+        "read_file": _read_file,
         "write_file": _write_file,
-        "exists": lambda path: Path(str(path)).exists(),
+        "exists": _exists,
         "abs": lambda x: abs(_num(x)),
         "floor": lambda x: math.floor(_num(x)),
         "ceil": lambda x: math.ceil(_num(x)),
@@ -510,8 +547,8 @@ def build_builtins(
         "ml_backend": _ml.ml_backend,
         "set_backend": _ml.set_backend,
         "accuracy": _ml.accuracy,
-        "save_model": _ml.save_model,
-        "load_model": _ml.load_model,
+        "save_model": _save_model,
+        "load_model": _load_model,
         "seed": lambda n: ml_state.set_seed(int(n)),
         "shuffle": lambda xs: _ml.shuffle_items(ml_state, xs),
         "batch": _ml.batch_items,
@@ -542,3 +579,5 @@ def build_builtins(
         "train_mlp": lambda x, y, hidden=8, lr=0.05, epochs=300: _ml.train_mlp(ml_state, x, y, int(hidden), float(lr), int(epochs)),
         "predict_mlp": _ml.predict_mlp,
     }
+    core.update(ext_builtins)
+    return core

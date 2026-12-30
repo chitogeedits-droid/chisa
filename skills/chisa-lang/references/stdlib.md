@@ -1,4 +1,4 @@
-# Chisa Standard Library & ML Reference (v0.5.0)
+# Chisa Standard Library & ML Reference (v0.6.0-alpha.1)
 
 Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spec --json` for the live generated copy.
 
@@ -15,10 +15,34 @@ Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spe
 | `read_file` | `read_file(path) -> str` | `(1, 1)` | **blocked** |
 | `write_file` | `write_file(path, text) -> null` | `(2, 2)` | **blocked** |
 | `exists` | `exists(path) -> bool` | `(1, 1)` | **blocked** |
+| `list_dir` | `list_dir(path = ".") -> list[str]` | `(0, 1)` | **blocked** |
+| `make_dir` | `make_dir(path) -> bool` | `(1, 1)` | **blocked** |
+| `remove_file` | `remove_file(path) -> bool` | `(1, 1)` | **blocked** |
+| `is_file` | `is_file(path) -> bool` | `(1, 1)` | **blocked** |
+| `is_dir` | `is_dir(path) -> bool` | `(1, 1)` | **blocked** |
+| `path_join` | `path_join(...parts) -> str` | `(1, any)` | allowed |
+| `path_dir` | `path_dir(path) -> str` | `(1, 1)` | allowed |
+| `path_base` | `path_base(path) -> str` | `(1, 1)` | allowed |
+| `path_ext` | `path_ext(path) -> str` | `(1, 1)` | allowed |
 | `now` | `now() -> float` | `(0, 0)` | allowed |
 | `sleep` | `sleep(seconds) -> null` | `(1, 1)` | **blocked** |
 | `iso_time` | `iso_time(epoch = null) -> str` | `(0, 1)` | allowed |
+| `time_ms` | `time_ms() -> int` | `(0, 0)` | allowed |
+| `parse_iso` | `parse_iso(iso_str) -> float` | `(1, 1)` | allowed |
 | `http_get` | `http_get(url, timeout = 15) -> str` | `(1, 2)` | **blocked** |
+| `http_post` | `http_post(url, body = "", headers = null, timeout = 15) -> str` | `(1, 4)` | **blocked** |
+| `http_request` | `http_request(method, url, body = null, headers = null, timeout = 15) -> map` | `(2, 5)` | **blocked** |
+| `log_info` | `log_info(msg, fields = null) -> null` | `(1, 2)` | allowed |
+| `log_warn` | `log_warn(msg, fields = null) -> null` | `(1, 2)` | allowed |
+| `log_error` | `log_error(msg, fields = null) -> null` | `(1, 2)` | allowed |
+| `run_cmd` | `run_cmd(argv, timeout = 15) -> map` | `(1, 2)` | **blocked** (opt-in) |
+| `db_open` | `db_open(path = ":memory:") -> int` | `(0, 1)` | **blocked** |
+| `db_exec` | `db_exec(db_id, sql, params = null) -> int` | `(2, 3)` | **blocked** |
+| `db_query` | `db_query(db_id, sql, params = null) -> list[map]` | `(2, 3)` | **blocked** |
+| `db_close` | `db_close(db_id) -> bool` | `(1, 1)` | **blocked** |
+| `spawn` | `spawn(fn, args = null) -> int` | `(1, 2)` | **blocked** |
+| `await_task` | `await_task(task_id, timeout = 30) -> any` | `(1, 2)` | **blocked** |
+| `await_all` | `await_all(task_ids, timeout = 30) -> list` | `(1, 2)` | **blocked** |
 
 ## Types & Conversions
 
@@ -130,4 +154,4 @@ Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spe
 ## Sandbox Blocked Functions
 
 In `--safe` / `sandbox=True` mode, calling any of these raises `E3011`:
-`env`, `exists`, `exit`, `http_get`, `input`, `load_model`, `read_file`, `save_model`, `sleep`, `write_file`.
+`await_all`, `await_task`, `db_close`, `db_exec`, `db_open`, `db_query`, `env`, `exists`, `exit`, `http_get`, `http_post`, `http_request`, `input`, `is_dir`, `is_file`, `list_dir`, `load_model`, `make_dir`, `read_file`, `remove_file`, `run_cmd`, `save_model`, `sleep`, `spawn`, `write_file`.

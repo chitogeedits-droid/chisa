@@ -1,8 +1,10 @@
-"""Public Python embedding API for Chisa (fast compiled execution + sandboxed AST engine)."""
+"""Public Python embedding API for Chisa (compiled fast path + policy-enforced AST engine)."""
 
 from __future__ import annotations
 
 import difflib
+import hashlib
+from pathlib import Path
 import re as _re
 import traceback
 from typing import Any, Callable
@@ -17,6 +19,7 @@ from .formatter import format_source
 from .interpreter import Interpreter
 from .ml import Tensor, ml_backend
 from .parser import parse_source
+from .security import SecurityPolicy
 from .spec import VERSION, get_spec
 from .stdlib import build_builtins, chisa_format, chisa_is_truthy
 
@@ -28,6 +31,7 @@ __all__ = [
     "ChisaRuntimeError",
     "Diagnostic",
     "Interpreter",
+    "SecurityPolicy",
     "Tensor",
     "bundle_program",
     "check",
@@ -42,27 +46,29 @@ __all__ = [
     "chisa_format",
 ]
 
+# Bounded LRU-style cache of compiled Python code objects for repeated fast-path executions.
+_COMPILE_CACHE: dict[tuple[str, str], tuple[Any, str, dict[int, int]]] = {}
+_COMPILE_CACHE_MAX = 64
+
 
 def _extract_chisa_line(tb: Any, file: str, line_map: dict[int, int]) -> int:
-    """Resolve the Chisa source line from a Python traceback using the generated line map."""
     py_line = 1
     for frame in traceback.extract_tb(tb):
         if frame.filename == file and frame.lineno:
             py_line = frame.lineno
-    return line_map.get(py_line, 1)
+    if py_line in line_map:
+        return line_map[py_line]
+    # Pick closest preceding mapped line when inside a multi-line function body.
+    prev = [k for k in line_map if k <= py_line]
+    return line_map[max(prev)] if prev else 1
 
 
-def _run_compiled(
-    source: str,
-    *,
-    prog: Any | None = None,
-    file: str,
-    env: dict[str, Any] | None,
-    functions: dict[str, Callable[..., Any]] | None,
-    write_fn: Callable[[str], None] | None,
-    cli_args: list[str] | None,
-) -> Any:
-    prog = prog if prog is not None else parse_source(source, file)
+def _compile_fast(source: str, prog: Any, file: str) -> tuple[Any, str, dict[int, int]]:
+    key = (file, hashlib.sha256(source.encode("utf-8")).hexdigest())
+    cached = _COMPILE_CACHE.get(key)
+    if cached is not None:
+        return cached
+
     gen = PythonCodegen(file)
     body_lines: list[str] = ["def __ch_main__():"]
     line_map: dict[int, int] = {}
@@ -81,9 +87,38 @@ def _run_compiled(
                 body_lines.extend(lines)
             for py_ln in range(start_py, len(body_lines) + 1):
                 line_map[py_ln] = s_line
+            if s.__class__.__name__ == "FnDecl":
+                # Map inner lines heuristically from child statement line numbers.
+                fn_body = getattr(s, "body", [])
+                for offset, inner in enumerate(fn_body):
+                    il = getattr(inner, "line", s_line)
+                    idx = start_py + 1 + offset
+                    if idx <= len(body_lines):
+                        line_map[idx] = il
         body_lines.append("    return None")
     py_src = "\n".join(body_lines) + "\n__ch_result__ = __ch_main__()\n"
+    code_obj = compile(py_src, file, "exec")
+    if len(_COMPILE_CACHE) >= _COMPILE_CACHE_MAX:
+        _COMPILE_CACHE.pop(next(iter(_COMPILE_CACHE)))
+    entry = (code_obj, py_src, line_map)
+    _COMPILE_CACHE[key] = entry
+    return entry
 
+
+def _run_compiled(
+    source: str,
+    *,
+    prog: Any | None = None,
+    file: str,
+    env: dict[str, Any] | None,
+    functions: dict[str, Callable[..., Any]] | None,
+    write_fn: Callable[[str], None] | None,
+    cli_args: list[str] | None,
+) -> Any:
+    prog = prog if prog is not None else parse_source(source, file)
+    code_obj, py_src, line_map = _compile_fast(source, prog, file)
+
+    handles: dict[str, Any] = {}
     ns: dict[str, Any] = {
         "_str": str,
         "_int": int,
@@ -104,6 +139,9 @@ def _run_compiled(
         write_fn=write_fn,
         call_fn=lambda fn, args: fn(*args),
         cli_args=cli_args,
+        base_dir_fn=lambda: Path(file).resolve().parent if file not in ("<stdin>", "<eval>", "<repl>") else Path.cwd(),
+        file_fn=lambda: file,
+        handles_out=handles,
     )
     ns.update(builtins)
     if env:
@@ -111,7 +149,6 @@ def _run_compiled(
     if functions:
         ns.update(functions)
 
-    code_obj = compile(py_src, file, "exec")
     try:
         exec(code_obj, ns, ns)
     except ChisaError:
@@ -134,6 +171,15 @@ def _run_compiled(
     except Exception as exc:
         ln = _extract_chisa_line(exc.__traceback__, file, line_map)
         raise ChisaRuntimeError(str(exc), code="E3001", file=file, line=ln, source=source) from exc
+    finally:
+        for conn in list(handles.get("dbs", {}).values()):
+            try:
+                conn.close()
+            except Exception:
+                pass
+        pool = handles.get("pool")
+        if pool is not None:
+            pool.shutdown(wait=False)
     return ns.get("__ch_result__")
 
 
@@ -160,17 +206,26 @@ def run(
     max_steps: int = 0,
     max_call_depth: int = 256,
     max_collection_len: int = 0,
+    timeout_sec: float = 0.0,
+    allowed_paths: tuple[Path, ...] | None = None,
+    allow_net: bool = True,
+    allow_process: bool = False,
     sandbox: bool = False,
+    policy: SecurityPolicy | None = None,
     engine: str = "fast",
 ) -> Any:
-    """Execute Chisa via fast native CPython compilation (default) or sandboxed AST interpreter."""
-    need_interp = (
-        engine == "interp"
-        or sandbox
-        or max_steps > 0
-        or max_collection_len > 0
-        or max_call_depth != 256
+    """Execute Chisa via fast native CPython compilation (default) or policy-enforced AST interpreter."""
+    pol = policy or SecurityPolicy(
+        sandbox=sandbox,
+        max_steps=max_steps,
+        max_call_depth=max_call_depth,
+        max_collection_len=max_collection_len,
+        timeout_sec=timeout_sec,
+        allowed_paths=allowed_paths,
+        allow_net=allow_net,
+        allow_process=allow_process,
     )
+    need_interp = engine == "interp" or pol.needs_interpreter()
     if not need_interp:
         prog_chk = parse_source(source, file)
         if has_strict_contracts(prog_chk) or has_use_stmt(prog_chk):
@@ -188,16 +243,16 @@ def run(
     interp = Interpreter(
         write_fn=write_fn,
         cli_args=cli_args,
-        max_steps=max_steps,
-        max_call_depth=max_call_depth,
-        max_collection_len=max_collection_len,
-        sandbox=sandbox,
+        policy=pol,
     )
     for k, v in (env or {}).items():
         interp.set_var(k, v)
     for k, fn in (functions or {}).items():
         interp.define_fn(k, fn)
-    return interp.run(source, file=file)
+    try:
+        return interp.run(source, file=file)
+    finally:
+        interp.close()
 
 
 def eval_code(source: str, **kwargs: Any) -> Any:

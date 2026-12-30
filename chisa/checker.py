@@ -9,6 +9,7 @@ from .errors import ChisaError, Diagnostic
 from .parser import parse_source
 from .stdlib import BUILTIN_ARITY, BUILTIN_SIGNATURES
 from .tokens import TYPE_NAMES
+from .types import is_valid_type, normalize_type, parse_type, format_type, types_compatible
 
 _CROSS_LANG_IDENT_FIXES: dict[str, str] = {
     "True": "true",
@@ -76,21 +77,13 @@ class _Scope:
 
 
 def _types_compatible(actual: str, expected: str) -> bool:
-    if expected == "any" or actual == "any":
-        return True
-    if actual == expected:
-        return True
-    if expected == "num" and actual in ("int", "float"):
-        return True
-    if expected == "float" and actual == "int":
-        return True
-    return False
+    return types_compatible(actual, expected)
 
 
 def _fn_sig(params: list[A.Param], ret_type: str | None) -> tuple[int, int, list[str], str]:
     required = sum(1 for p in params if p.default is None)
-    p_types = [p.type_ann if p.type_ann in TYPE_NAMES else "any" for p in params]
-    r_type = ret_type if ret_type in TYPE_NAMES else "any"
+    p_types = [normalize_type(p.type_ann) if is_valid_type(p.type_ann) else "any" for p in params]
+    r_type = normalize_type(ret_type) if is_valid_type(ret_type) else "any"
     return required, len(params), p_types, r_type
 
 
@@ -136,9 +129,9 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
         return "", ""
 
     def check_type_name(node: A.Node, ann: str | None) -> None:
-        if ann and ann not in TYPE_NAMES:
+        if ann and not is_valid_type(ann):
             matches = difflib.get_close_matches(ann, sorted(TYPE_NAMES), n=1, cutoff=0.6)
-            hint = f"Did you mean '{matches[0]}'? Valid types: {', '.join(sorted(TYPE_NAMES))}" if matches else f"Valid types: {', '.join(sorted(TYPE_NAMES))}"
+            hint = f"Did you mean '{matches[0]}'? Valid types: {', '.join(sorted(TYPE_NAMES))}, T?, A | B, list[T], map[K, V]" if matches else f"Valid types: {', '.join(sorted(TYPE_NAMES))}, T?, A | B, list[T], map[K, V]"
             warn(node, "W4001", f"Unknown type annotation '{ann}'.", hint, matches[0] if matches else "")
 
     def check_block(stmts: list[A.Node], scope: _Scope) -> None:
@@ -157,9 +150,23 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
         if isinstance(node, A.LetStmt):
             check_type_name(node, node.type_ann)
             val_type = check_expr(node.value, scope) if node.value is not None else "null"
-            ann_t = node.type_ann if node.type_ann in TYPE_NAMES else None
-            if ann_t and not _types_compatible(val_type, ann_t):
-                err(node, "E4008", f"Type mismatch for '{node.name}': expected '{ann_t}', got '{val_type}'.", f"Change value to '{ann_t}' or widen annotation.")
+            ann_t = normalize_type(node.type_ann) if (node.type_ann and is_valid_type(node.type_ann)) else None
+            if ann_t:
+                parsed_ann = parse_type(ann_t)
+                if parsed_ann and parsed_ann[0] == "list" and isinstance(node.value, A.ListExpr):
+                    elem_t = format_type(parsed_ann[1])
+                    for item in node.value.items:
+                        it = check_expr(item, scope)
+                        if not _types_compatible(it, elem_t):
+                            err(item, "E4008", f"List element type mismatch for '{node.name}': expected '{elem_t}', got '{it}'.")
+                elif parsed_ann and parsed_ann[0] == "map" and isinstance(node.value, A.MapExpr):
+                    val_expected = format_type(parsed_ann[1][1])
+                    for entry in node.value.entries:
+                        et = check_expr(entry.value, scope)
+                        if not _types_compatible(et, val_expected):
+                            err(entry, "E4008", f"Map value type mismatch for '{node.name}.{entry.key}': expected '{val_expected}', got '{et}'.")
+                elif not _types_compatible(val_type, ann_t):
+                    err(node, "E4008", f"Type mismatch for '{node.name}': expected '{ann_t}', got '{val_type}'.", f"Change value to '{ann_t}' or widen annotation.")
             final_t = ann_t or val_type
             sig = _fn_sig(node.value.params, node.value.return_type) if isinstance(node.value, A.FnExpr) else None
             scope.define(node.name, is_const=node.is_const, var_type=final_t, sig=sig)
@@ -198,9 +205,9 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
                 check_type_name(p, p.type_ann)
                 if p.default is not None:
                     check_expr(p.default, scope)
-                p_t = p.type_ann if p.type_ann in TYPE_NAMES else "any"
+                p_t = normalize_type(p.type_ann) if (p.type_ann and is_valid_type(p.type_ann)) else "any"
                 f_scope.define(p.name, var_type=p_t)
-            ret_t = node.return_type if node.return_type in TYPE_NAMES else "any"
+            ret_t = normalize_type(node.return_type) if (node.return_type and is_valid_type(node.return_type)) else "any"
             fn_stack.append((node.name, ret_t))
             check_block(node.body, f_scope)
             fn_stack.pop()
@@ -279,17 +286,23 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
                 return "any"
             return scope.lookup_type(node.name)
         if isinstance(node, A.ListExpr):
-            for x in node.items:
-                check_expr(x, scope)
+            item_types = {check_expr(x, scope) for x in node.items}
+            if len(item_types) == 1:
+                only = next(iter(item_types))
+                if only != "any":
+                    return f"list[{only}]"
             return "list"
         if isinstance(node, A.MapExpr):
-            for e in node.entries:
-                check_expr(e.value, scope)
+            val_types = {check_expr(e.value, scope) for e in node.entries}
+            if len(val_types) == 1:
+                only = next(iter(val_types))
+                if only != "any":
+                    return f"map[str, {only}]"
             return "map"
         if isinstance(node, A.RangeExpr):
             check_expr(node.start, scope)
             check_expr(node.end, scope)
-            return "list"
+            return "list[int]"
         if isinstance(node, A.UnaryExpr):
             op_t = check_expr(node.operand, scope)
             if node.op == "not":
@@ -352,8 +365,8 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
                 check_type_name(p, p.type_ann)
                 if p.default is not None:
                     check_expr(p.default, scope)
-                f_scope.define(p.name, var_type=(p.type_ann if p.type_ann in TYPE_NAMES else "any"))
-            ret_t = node.return_type if node.return_type in TYPE_NAMES else "any"
+                f_scope.define(p.name, var_type=(normalize_type(p.type_ann) if (p.type_ann and is_valid_type(p.type_ann)) else "any"))
+            ret_t = normalize_type(node.return_type) if (node.return_type and is_valid_type(node.return_type)) else "any"
             fn_stack.append(("<anon>", ret_t))
             check_block(node.body, f_scope)
             fn_stack.pop()

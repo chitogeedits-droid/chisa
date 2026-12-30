@@ -7,8 +7,10 @@ import re
 import sys
 from typing import Any
 
+from . import ast_nodes as A
 from .checker import check_source
 from .formatter import format_source
+from .parser import parse_source
 from .spec import VERSION
 from .stdlib import BUILTIN_SIGNATURES
 from .tokens import KEYWORDS, TYPE_NAMES
@@ -54,18 +56,51 @@ def _word_at(text: str, line_idx: int, col_idx: int) -> str:
     return ""
 
 
+def _collect_symbols(source: str, uri: str) -> list[dict[str, Any]]:
+    """Extract top-level and nested function/binding definitions for outline and go-to-definition."""
+    symbols: list[dict[str, Any]] = []
+    try:
+        prog = parse_source(source, uri)
+    except Exception:
+        return symbols
+
+    def _walk(stmts: list[A.Node]) -> None:
+        for s in stmts:
+            if isinstance(s, A.FnDecl):
+                symbols.append({"name": s.name, "kind": 12, "line": max(0, s.line - 1), "col": max(0, s.col - 1)})
+                _walk(s.body)
+            elif isinstance(s, A.LetStmt):
+                symbols.append({"name": s.name, "kind": 14 if s.is_const else 13, "line": max(0, s.line - 1), "col": max(0, s.col - 1)})
+            elif isinstance(s, A.IfStmt):
+                for br in s.branches:
+                    _walk(br.body)
+                _walk(s.else_body)
+            elif isinstance(s, (A.ForStmt, A.WhileStmt)):
+                _walk(s.body)
+            elif isinstance(s, A.TryStmt):
+                _walk(s.body)
+                _walk(s.catch_body)
+
+    _walk(prog.body)
+    return symbols
+
+
 def _to_lsp_diagnostics(source: str, uri: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    lines = source.splitlines()
     for d in check_source(source, uri):
         ln = max(0, d.line - 1)
         cl = max(0, d.col - 1)
-        msg = d.message
-        if d.hint:
-            msg = f"{msg} ({d.hint})"
+        end_cl = cl + 1
+        if 0 <= ln < len(lines):
+            m = _IDENT_RE.match(lines[ln][cl:])
+            if m:
+                end_cl = cl + len(m.group(0))
+        msg = f"{d.message} ({d.hint})" if d.hint else d.message
         out.append({
             "range": {
                 "start": {"line": ln, "character": cl},
-                "end": {"line": ln, "character": cl + 1},
+                "end": {"line": ln, "character": end_cl},
             },
             "severity": 1 if d.severity == "error" else 2,
             "code": d.code,
@@ -75,8 +110,10 @@ def _to_lsp_diagnostics(source: str, uri: str) -> list[dict[str, Any]]:
     return out
 
 
-def _completion_items() -> list[dict[str, Any]]:
+def _completion_items(source: str, uri: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
+    for sym in _collect_symbols(source, uri):
+        items.append({"label": sym["name"], "kind": 3 if sym["kind"] == 12 else 6, "detail": "local symbol"})
     for name, sig in sorted(BUILTIN_SIGNATURES.items()):
         items.append({"label": name, "kind": 3, "detail": sig})
     for kw in sorted(KEYWORDS):
@@ -87,7 +124,7 @@ def _completion_items() -> list[dict[str, Any]]:
 
 
 class ChisaLspServer:
-    """Minimal LSP server supporting diagnostics, hover, completion, and formatting."""
+    """LSP server: diagnostics, hover, completion, go-to-definition, documentSymbol, rename, formatting."""
 
     def __init__(self) -> None:
         self.docs: dict[str, str] = {}
@@ -108,6 +145,9 @@ class ChisaLspServer:
                     "capabilities": {
                         "textDocumentSync": 1,
                         "hoverProvider": True,
+                        "definitionProvider": True,
+                        "documentSymbolProvider": True,
+                        "renameProvider": True,
                         "completionProvider": {"triggerCharacters": ["."]},
                         "documentFormattingProvider": True,
                     },
@@ -146,7 +186,9 @@ class ChisaLspServer:
         elif method == "textDocument/hover":
             td = params.get("textDocument") or {}
             pos = params.get("position") or {}
-            word = _word_at(self.docs.get(td.get("uri", ""), ""), int(pos.get("line", 0)), int(pos.get("character", 0)))
+            uri = td.get("uri", "")
+            src = self.docs.get(uri, "")
+            word = _word_at(src, int(pos.get("line", 0)), int(pos.get("character", 0)))
             res: Any = None
             if word in BUILTIN_SIGNATURES:
                 res = {"contents": {"kind": "markdown", "value": f"```chisa\n{BUILTIN_SIGNATURES[word]}\n```"}}
@@ -154,9 +196,73 @@ class ChisaLspServer:
                 res = {"contents": {"kind": "markdown", "value": f"Chisa type `{word}`"}}
             elif word in KEYWORDS:
                 res = {"contents": {"kind": "markdown", "value": f"Chisa keyword `{word}`"}}
+            else:
+                match = next((s for s in _collect_symbols(src, uri) if s["name"] == word), None)
+                if match:
+                    lbl = "fn" if match["kind"] == 12 else ("const" if match["kind"] == 14 else "let")
+                    res = {"contents": {"kind": "markdown", "value": f"Chisa `{lbl} {word}` (line {match['line'] + 1})"}}
             replies.append({"jsonrpc": "2.0", "id": msg_id, "result": res})
+        elif method == "textDocument/definition":
+            td = params.get("textDocument") or {}
+            pos = params.get("position") or {}
+            uri = td.get("uri", "")
+            src = self.docs.get(uri, "")
+            word = _word_at(src, int(pos.get("line", 0)), int(pos.get("character", 0)))
+            match = next((s for s in _collect_symbols(src, uri) if s["name"] == word), None)
+            res = None
+            if match:
+                res = {
+                    "uri": uri,
+                    "range": {
+                        "start": {"line": match["line"], "character": match["col"]},
+                        "end": {"line": match["line"], "character": match["col"] + len(word)},
+                    },
+                }
+            replies.append({"jsonrpc": "2.0", "id": msg_id, "result": res})
+        elif method == "textDocument/documentSymbol":
+            td = params.get("textDocument") or {}
+            uri = td.get("uri", "")
+            src = self.docs.get(uri, "")
+            out = [
+                {
+                    "name": s["name"],
+                    "kind": s["kind"],
+                    "location": {
+                        "uri": uri,
+                        "range": {
+                            "start": {"line": s["line"], "character": s["col"]},
+                            "end": {"line": s["line"], "character": s["col"] + len(s["name"])},
+                        },
+                    },
+                }
+                for s in _collect_symbols(src, uri)
+            ]
+            replies.append({"jsonrpc": "2.0", "id": msg_id, "result": out})
+        elif method == "textDocument/rename":
+            td = params.get("textDocument") or {}
+            pos = params.get("position") or {}
+            new_name = str(params.get("newName", "")).strip()
+            uri = td.get("uri", "")
+            src = self.docs.get(uri, "")
+            word = _word_at(src, int(pos.get("line", 0)), int(pos.get("character", 0)))
+            edits: list[dict[str, Any]] = []
+            if word and new_name and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", new_name) and new_name not in KEYWORDS:
+                pat = re.compile(rf"\b{re.escape(word)}\b")
+                for ln_idx, line in enumerate(src.splitlines()):
+                    code_part = line.split("#", 1)[0]
+                    for m in pat.finditer(code_part):
+                        edits.append({
+                            "range": {
+                                "start": {"line": ln_idx, "character": m.start()},
+                                "end": {"line": ln_idx, "character": m.end()},
+                            },
+                            "newText": new_name,
+                        })
+            replies.append({"jsonrpc": "2.0", "id": msg_id, "result": {"changes": {uri: edits}} if edits else None})
         elif method == "textDocument/completion":
-            replies.append({"jsonrpc": "2.0", "id": msg_id, "result": _completion_items()})
+            td = params.get("textDocument") or {}
+            uri = td.get("uri", "")
+            replies.append({"jsonrpc": "2.0", "id": msg_id, "result": _completion_items(self.docs.get(uri, ""), uri)})
         elif method == "textDocument/formatting":
             td = params.get("textDocument") or {}
             uri = td.get("uri", "")
@@ -164,11 +270,10 @@ class ChisaLspServer:
             try:
                 formatted = format_source(src, uri)
                 lines = src.splitlines()
-                end_line = len(lines)
                 edits = [{
                     "range": {
                         "start": {"line": 0, "character": 0},
-                        "end": {"line": end_line, "character": len(lines[-1]) if lines else 0},
+                        "end": {"line": len(lines), "character": len(lines[-1]) if lines else 0},
                     },
                     "newText": formatted,
                 }]

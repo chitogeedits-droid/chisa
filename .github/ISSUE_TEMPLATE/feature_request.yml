@@ -1,0 +1,16 @@
+name: Feature Request
+description: Propose a language feature, stdlib improvement, or tooling enhancement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed syntax or API
+    validations:
+      required: true
