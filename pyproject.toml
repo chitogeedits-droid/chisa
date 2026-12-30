@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chisa-lang"
+version = "0.1.0"
+description = "A small, unambiguous programming language designed for humans and AI that runs directly or compiles to standalone Python and JavaScript."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Chisa Contributors" }]
+keywords = ["programming-language", "transpiler", "interpreter", "ai", "dsl", "python", "javascript"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Compilers",
+  "Topic :: Software Development :: Interpreters",
+]
+
+[project.scripts]
+chisa = "chisa.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/chitogeedits-droid/chisa"
+Repository = "https://github.com/chitogeedits-droid/chisa"
+Issues = "https://github.com/chitogeedits-droid/chisa/issues"
+
+[tool.setuptools.packages.find]
+include = ["chisa*"]

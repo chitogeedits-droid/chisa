@@ -1,0 +1,16 @@
+# Pipelines blend data steps without nested parentheses.
+let nums = 1..=10
+
+let result = nums
+  |> filter(fn(x) => x % 2 == 0)
+  |> map(fn(x) => x * x)
+  |> sum()
+
+say("Even squares (1..10):", result)
+
+let title = "  chisa works anywhere  "
+  |> trim()
+  |> upper()
+  |> replace(" ", "-")
+
+say("Slug:", title)

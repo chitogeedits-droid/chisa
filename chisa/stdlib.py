@@ -1,0 +1,293 @@
+"""Shared standard library implementations and metadata for Chisa."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+from typing import Any, Callable
+
+
+def chisa_format(val: Any) -> str:
+    """Format any Chisa value identically across interpreter, Python, and JS targets."""
+    if val is None:
+        return "null"
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, float):
+        if math.isfinite(val) and val.is_integer() and abs(val) < 1e15:
+            return str(int(val))
+        return repr(val)
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return "[" + ", ".join(chisa_format(x) if not isinstance(x, str) else json.dumps(x, ensure_ascii=False) for x in val) + "]"
+    if isinstance(val, dict):
+        pairs = []
+        for k, v in val.items():
+            vs = json.dumps(v, ensure_ascii=False) if isinstance(v, str) else chisa_format(v)
+            pairs.append(f"{json.dumps(str(k), ensure_ascii=False)}: {vs}")
+        return "{" + ", ".join(pairs) + "}"
+    if callable(val) or getattr(val, "_is_chisa_fn", False):
+        return "<fn>"
+    return str(val)
+
+
+def chisa_is_truthy(val: Any) -> bool:
+    if val is None or val is False:
+        return False
+    if isinstance(val, (int, float)) and val == 0:
+        return False
+    if isinstance(val, (str, list, dict)) and len(val) == 0:
+        return False
+    return True
+
+
+def chisa_type(val: Any) -> str:
+    if val is None:
+        return "null"
+    if isinstance(val, bool):
+        return "bool"
+    if isinstance(val, int):
+        return "int"
+    if isinstance(val, float):
+        return "float"
+    if isinstance(val, str):
+        return "str"
+    if isinstance(val, list):
+        return "list"
+    if isinstance(val, dict):
+        return "map"
+    if callable(val) or getattr(val, "_is_chisa_fn", False):
+        return "fn"
+    return type(val).__name__
+
+
+def matches_type_ann(val: Any, ann: str) -> bool:
+    if ann == "any":
+        return True
+    if ann == "num":
+        return isinstance(val, (int, float)) and not isinstance(val, bool)
+    if ann == "int":
+        return isinstance(val, int) and not isinstance(val, bool)
+    if ann == "float":
+        return isinstance(val, float) or (isinstance(val, int) and not isinstance(val, bool))
+    return chisa_type(val) == ann
+
+
+def _num(x: Any) -> int | float:
+    if isinstance(x, bool):
+        return 1 if x else 0
+    if isinstance(x, (int, float)):
+        return x
+    s = str(x).strip()
+    try:
+        v = float(s) if any(c in s for c in (".", "e", "E")) else int(s)
+        return v
+    except ValueError as exc:
+        raise ValueError(f"Cannot convert {x!r} to num.") from exc
+
+
+def _range(*args: Any) -> list[int]:
+    if len(args) == 1:
+        start, end, step = 0, int(args[0]), 1
+    elif len(args) == 2:
+        start, end, step = int(args[0]), int(args[1]), 1
+    elif len(args) == 3:
+        start, end, step = int(args[0]), int(args[1]), int(args[2])
+    else:
+        raise ValueError("range() expects 1, 2, or 3 arguments.")
+    if step == 0:
+        raise ValueError("range() step cannot be 0.")
+    return list(range(start, end, step))
+
+
+# Catalog used by checker, spec generator, and docs.
+BUILTIN_SIGNATURES: dict[str, str] = {
+    "say": "say(...values) -> null",
+    "print": "print(...values) -> null",
+    "input": "input(prompt = \"\") -> str",
+    "env": "env(name, default = \"\") -> str",
+    "args": "args() -> list",
+    "exit": "exit(code = 0) -> null",
+    "type": "type(value) -> str",
+    "str": "str(value) -> str",
+    "num": "num(value) -> num",
+    "int": "int(value) -> int",
+    "float": "float(value) -> float",
+    "bool": "bool(value) -> bool",
+    "len": "len(value) -> int",
+    "push": "push(list, value) -> list",
+    "pop": "pop(list) -> any",
+    "keys": "keys(map) -> list",
+    "values": "values(map) -> list",
+    "has": "has(col, key) -> bool",
+    "range": "range(end | start, end [, step]) -> list",
+    "map": "map(list, fn) -> list",
+    "filter": "filter(list, fn) -> list",
+    "reduce": "reduce(list, fn, initial) -> any",
+    "sort": "sort(list) -> list",
+    "reverse": "reverse(list | str) -> list | str",
+    "sum": "sum(list) -> num",
+    "min": "min(...values | list) -> any",
+    "max": "max(...values | list) -> any",
+    "upper": "upper(str) -> str",
+    "lower": "lower(str) -> str",
+    "trim": "trim(str) -> str",
+    "split": "split(str, sep = \" \") -> list",
+    "join": "join(list, sep = \"\") -> str",
+    "replace": "replace(str, old, new) -> str",
+    "contains": "contains(str | list, item) -> bool",
+    "starts_with": "starts_with(str, prefix) -> bool",
+    "ends_with": "ends_with(str, suffix) -> bool",
+    "slice": "slice(str | list, start, end = null) -> str | list",
+    "to_json": "to_json(value) -> str",
+    "from_json": "from_json(str) -> any",
+    "read_file": "read_file(path) -> str",
+    "write_file": "write_file(path, text) -> null",
+    "exists": "exists(path) -> bool",
+    "abs": "abs(num) -> num",
+    "floor": "floor(num) -> int",
+    "ceil": "ceil(num) -> int",
+    "round": "round(num, digits = 0) -> num",
+    "sqrt": "sqrt(num) -> float",
+    "now": "now() -> float",
+    "sleep": "sleep(seconds) -> null",
+}
+
+
+def build_builtins(
+    *,
+    write_fn: Callable[[str], None] | None = None,
+    call_fn: Callable[[Any, list[Any]], Any],
+    cli_args: list[str] | None = None,
+) -> dict[str, Callable[..., Any]]:
+    emit = write_fn or (lambda s: sys.stdout.write(s))
+    argv = list(cli_args or [])
+
+    def _say(*vals: Any) -> None:
+        emit(" ".join(chisa_format(v) for v in vals) + "\n")
+
+    def _map(items: Any, fn: Any) -> list[Any]:
+        return [call_fn(fn, [x]) for x in items]
+
+    def _filter(items: Any, fn: Any) -> list[Any]:
+        return [x for x in items if chisa_is_truthy(call_fn(fn, [x]))]
+
+    def _reduce(items: Any, fn: Any, init: Any = None) -> Any:
+        acc = init
+        it = iter(items)
+        if acc is None and len(items) > 0:
+            acc = next(it)
+        for x in it:
+            acc = call_fn(fn, [acc, x])
+        return acc
+
+    def _min(*vals: Any) -> Any:
+        if len(vals) == 1 and isinstance(vals[0], list):
+            return min(vals[0])
+        return min(vals)
+
+    def _max(*vals: Any) -> Any:
+        if len(vals) == 1 and isinstance(vals[0], list):
+            return max(vals[0])
+        return max(vals)
+
+    def _push(lst: Any, val: Any) -> list[Any]:
+        if not isinstance(lst, list):
+            raise TypeError("push() expects a list as the first argument.")
+        lst.append(val)
+        return lst
+
+    def _pop(lst: Any) -> Any:
+        if not isinstance(lst, list):
+            raise TypeError("pop() expects a list.")
+        return lst.pop()
+
+    def _has(col: Any, key: Any) -> bool:
+        if isinstance(col, dict):
+            return str(key) in col or key in col
+        return key in col
+
+    def _split(s: Any, sep: Any = " ") -> list[str]:
+        return str(s).split(str(sep)) if str(sep) != "" else list(str(s))
+
+    def _join(items: Any, sep: Any = "") -> str:
+        return str(sep).join(chisa_format(x) for x in items)
+
+    def _slice(obj: Any, start: Any, end: Any = None) -> Any:
+        s = int(start)
+        e = None if end is None else int(end)
+        return obj[s:e]
+
+    def _reverse(obj: Any) -> Any:
+        return obj[::-1] if isinstance(obj, str) else list(reversed(obj))
+
+    def _round(x: Any, digits: Any = 0) -> int | float:
+        d = int(digits)
+        return round(_num(x)) if d == 0 else round(float(_num(x)), d)
+
+    def _write_file(path: Any, text: Any) -> None:
+        p = Path(str(path))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(str(text), encoding="utf-8")
+
+    def _exit(code: Any = 0) -> None:
+        raise SystemExit(int(code))
+
+    return {
+        "say": _say,
+        "print": _say,
+        "input": lambda prompt="": input(str(prompt)),
+        "env": lambda name, default="": os.environ.get(str(name), str(default)),
+        "args": lambda: list(argv),
+        "exit": _exit,
+        "type": chisa_type,
+        "str": chisa_format,
+        "num": _num,
+        "int": lambda x: int(_num(x)),
+        "float": lambda x: float(_num(x)),
+        "bool": chisa_is_truthy,
+        "len": lambda x: len(x),
+        "push": _push,
+        "pop": _pop,
+        "keys": lambda m: list(m.keys()),
+        "values": lambda m: list(m.values()),
+        "has": _has,
+        "range": _range,
+        "map": _map,
+        "filter": _filter,
+        "reduce": _reduce,
+        "sort": lambda xs: sorted(xs),
+        "reverse": _reverse,
+        "sum": lambda xs: sum(xs),
+        "min": _min,
+        "max": _max,
+        "upper": lambda s: str(s).upper(),
+        "lower": lambda s: str(s).lower(),
+        "trim": lambda s: str(s).strip(),
+        "split": _split,
+        "join": _join,
+        "replace": lambda s, old, new: str(s).replace(str(old), str(new)),
+        "contains": lambda col, item: item in col,
+        "starts_with": lambda s, p: str(s).startswith(str(p)),
+        "ends_with": lambda s, p: str(s).endswith(str(p)),
+        "slice": _slice,
+        "to_json": lambda x: json.dumps(x, separators=(",", ":"), ensure_ascii=False),
+        "from_json": lambda s: json.loads(str(s)),
+        "read_file": lambda path: Path(str(path)).read_text(encoding="utf-8"),
+        "write_file": _write_file,
+        "exists": lambda path: Path(str(path)).exists(),
+        "abs": lambda x: abs(_num(x)),
+        "floor": lambda x: math.floor(_num(x)),
+        "ceil": lambda x: math.ceil(_num(x)),
+        "round": _round,
+        "sqrt": lambda x: math.sqrt(_num(x)),
+        "now": lambda: time.time(),
+        "sleep": lambda s: time.sleep(float(_num(s))),
+    }
