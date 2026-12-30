@@ -87,6 +87,47 @@ say(len(fns))
         self.assertEqual(once, twice)
         self.assertIn("    case 1 => \"a\"", once)
 
+    def test_pipeline_fusion_respects_shadowed_builtins(self):
+        cases = [
+            (
+                "fn sum(xs) => 999\nsay(0..10 |> filter(fn(x) => x % 2 == 0) |> map(fn(x) => x * 3) |> sum())\n",
+                "999\n",
+            ),
+            (
+                "fn map(xs, f) => [999]\nsay(0..10 |> filter(fn(x) => x % 2 == 0) |> map(fn(x) => x * 3) |> sum())\n",
+                "999\n",
+            ),
+            (
+                "fn filter(xs, f) => [7]\nsay(0..10 |> filter(fn(x) => x % 2 == 0) |> map(fn(x) => x * 3) |> sum())\n",
+                "21\n",
+            ),
+            (
+                "fn run_local(sum)\n  return 0..6 |> filter(fn(x) => x % 2 == 0) |> map(fn(x) => x * 2) |> sum()\nend\nsay(run_local(fn(xs) => 555))\n",
+                "555\n",
+            ),
+        ]
+        for src, expected in cases:
+            with self.subTest(src=src.splitlines()[0]):
+                out_i, out_f = [], []
+                chisa.run(src, write_fn=out_i.append, engine="interp")
+                chisa.run(src, write_fn=out_f.append, engine="fast")
+                self.assertEqual("".join(out_i), expected)
+                self.assertEqual("".join(out_f), expected)
+                py_r = subprocess.run([sys.executable, "-c", chisa.compile_python(src)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(py_r.returncode, 0, py_r.stderr)
+                self.assertEqual(py_r.stdout, expected)
+                if HAS_NODE:
+                    js_r = subprocess.run(["node", "-"], input=chisa.compile_js(src), capture_output=True, text=True, timeout=15)
+                    self.assertEqual(js_r.returncode, 0, js_r.stderr)
+                    self.assertEqual(js_r.stdout, expected)
+
+        # Host-injected custom `sum` via functions={...} must also bypass fusion!
+        host_src = "return 0..6 |> filter(fn(x) => x % 2 == 0) |> map(fn(x) => x * 2) |> sum()\n"
+        self.assertEqual(chisa.run(host_src, functions={"sum": lambda xs: 777}, engine="fast"), 777)
+        self.assertEqual(chisa.run(host_src, functions={"sum": lambda xs: 777}, engine="interp"), 777)
+        # Unshadowed call in the SAME process must still return exact sum (12)
+        self.assertEqual(chisa.run(host_src, engine="fast"), 12)
+
 
 class ChisaTypeSystemTest(unittest.TestCase):
     def test_optional_union_and_generic_parsing_and_compatibility(self):

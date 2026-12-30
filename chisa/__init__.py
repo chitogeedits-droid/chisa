@@ -13,7 +13,7 @@ from .ast_nodes import node_to_dict
 from .bundler import bundle_program, has_strict_contracts, has_use_stmt
 from .checker import check_source
 from .codegen_js import transpile_js
-from .codegen_py import PythonCodegen, transpile_python
+from .codegen_py import PythonCodegen, collect_shadowed_names, transpile_python
 from .errors import ChisaError, ChisaLexError, ChisaParseError, ChisaRuntimeError, Diagnostic
 from .formatter import format_source
 from .interpreter import Interpreter
@@ -48,7 +48,7 @@ __all__ = [
 ]
 
 # Bounded LRU-style cache of compiled Python code objects for repeated fast-path executions.
-_COMPILE_CACHE: dict[tuple[str, str], tuple[Any, str, dict[int, int]]] = {}
+_COMPILE_CACHE: dict[tuple[str, str, tuple[str, ...]], tuple[Any, str, dict[int, int]]] = {}
 _COMPILE_CACHE_MAX = 64
 
 
@@ -64,14 +64,16 @@ def _extract_chisa_line(tb: Any, file: str, line_map: dict[int, int]) -> int:
     return line_map[max(prev)] if prev else 1
 
 
-def _compile_fast(source: str, prog: Any, file: str) -> tuple[Any, str, dict[int, int]]:
-    key = (file, hashlib.sha256(source.encode("utf-8")).hexdigest())
+def _compile_fast(source: str, prog: Any, file: str, extra_shadowed: frozenset[str] = frozenset()) -> tuple[Any, str, dict[int, int]]:
+    shadow_key = tuple(sorted(extra_shadowed & {"sum", "map", "filter"}))
+    key = (file, hashlib.sha256(source.encode("utf-8")).hexdigest(), shadow_key)
     cached = _COMPILE_CACHE.get(key)
     if cached is not None:
         return cached
 
     optimize_program(prog)
-    gen = PythonCodegen(file)
+    all_shadowed = collect_shadowed_names(prog) | set(extra_shadowed)
+    gen = PythonCodegen(file, shadowed=all_shadowed)
     body_lines: list[str] = ["def __ch_main__():"]
     line_map: dict[int, int] = {}
     if not prog.body:
@@ -118,7 +120,8 @@ def _run_compiled(
     cli_args: list[str] | None,
 ) -> Any:
     prog = prog if prog is not None else parse_source(source, file)
-    code_obj, py_src, line_map = _compile_fast(source, prog, file)
+    host_names = frozenset(env or ()) | frozenset(functions or ())
+    code_obj, py_src, line_map = _compile_fast(source, prog, file, host_names)
 
     handles: dict[str, Any] = {}
     ns: dict[str, Any] = {

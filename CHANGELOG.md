@@ -2,6 +2,14 @@
 
 All notable changes to Chisa follow [Semantic Versioning](https://semver.org/). Alpha releases (`-alpha.N`) are kept separate from stable `1.0.0`.
 
+## [0.8.2-beta.1] - 2026-12-30
+
+### Fixed
+- **Correctness regression in pipeline fusion (`chisa/codegen_py.py`, `chisa/__init__.py`):** `collect_shadowed_names()` now detects any redefined `sum`, `map`, or `filter` (top-level `fn`/`let`/`const`/`struct`, function/method parameters, `for` variables, `catch` variables, `use` aliases, wildcard `use`, and host `env`/`functions` keys) and disables generator fusion when shadowed, restoring 100% parity across Interpreter, Fast Compiled, Python 3, and Node.js.
+- Keyed `_COMPILE_CACHE` by shadowed builtin names so host-injected `sum`/`map`/`filter` cannot reuse a fused cached code object.
+- Added regression test `test_pipeline_fusion_respects_shadowed_builtins` covering all 4 engines + host overrides.
+- Changed `fib(22)` AST interpreter benchmark in `benchmarks/bench_suite.py` from `runs=1` to `runs=3` so every reported speedup uses a multi-run median.
+
 ## [0.8.1-beta.1] - 2026-12-30
 
 ### Fixed

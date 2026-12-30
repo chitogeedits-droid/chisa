@@ -80,7 +80,7 @@ def main() -> None:
     ch_fib = "fn fib(n)\n  if n <= 1\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\nreturn fib(22)\n"
     def nat_fib(n: int) -> int:
         return n if n <= 1 else nat_fib(n - 1) + nat_fib(n - 2)
-    results.append(measure("2. fib(22): Chisa AST interp", lambda: chisa.run(ch_fib, engine="interp"), runs=1))
+    results.append(measure("2. fib(22): Chisa AST interp", lambda: chisa.run(ch_fib, engine="interp"), runs=3))
     results.append(measure("2. fib(22): Chisa fast (opt+cached)", lambda: chisa.run(ch_fib, engine="fast"), runs=5))
     results.append(measure("2. fib(22): Native Python", lambda: nat_fib(22), runs=5))
 

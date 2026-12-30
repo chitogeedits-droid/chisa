@@ -6,7 +6,7 @@ import json
 import keyword
 
 from . import ast_nodes as A
-from .bundler import bundle_program, collect_called_names, has_loop_exit, has_nested_fn
+from .bundler import _iter_children, bundle_program, collect_called_names, has_loop_exit, has_nested_fn
 from .optimizer import optimize_program
 from .parser import parse_source
 
@@ -462,13 +462,48 @@ globals().update({
 '''
 
 
+def collect_shadowed_names(prog: A.Program) -> set[str]:
+    """Collect every identifier bound anywhere in the AST (prevents unsound builtin fusion)."""
+    shadowed: set[str] = set()
+    stack: list[A.Node] = list(prog.body)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, A.LetStmt):
+            shadowed.add(n.name)
+        elif isinstance(n, A.FnDecl):
+            shadowed.add(n.name)
+            for p in n.params:
+                shadowed.add(p.name)
+        elif isinstance(n, A.FnExpr):
+            for p in n.params:
+                shadowed.add(p.name)
+        elif isinstance(n, A.StructDecl):
+            shadowed.add(n.name)
+            for m in n.methods:
+                for p in m.params:
+                    shadowed.add(p.name)
+        elif isinstance(n, A.ForStmt):
+            shadowed.add(n.var)
+        elif isinstance(n, A.TryStmt) and n.catch_name:
+            shadowed.add(n.catch_name)
+        elif isinstance(n, A.UseStmt):
+            if n.alias:
+                shadowed.add(n.alias)
+            else:
+                # Wildcard import can bind arbitrary names, disable fusion conservatively.
+                shadowed.update(("sum", "map", "filter"))
+        stack.extend(_iter_children(n))
+    return shadowed
+
+
 class PythonCodegen:
-    def __init__(self, file: str = "<stdin>") -> None:
+    def __init__(self, file: str = "<stdin>", *, shadowed: set[str] | None = None) -> None:
         self.file = file
         self._tmp = 0
         self._hoisted: list[str] = []
         self.line_map: dict[int, int] = {}
         self._emit_line = 0
+        self._shadowed: set[str] = set(shadowed or ())
 
     def _fresh(self, prefix: str = "_ch_t") -> str:
         self._tmp += 1
@@ -480,6 +515,7 @@ class PythonCodegen:
         return name
 
     def generate(self, prog: A.Program) -> str:
+        self._shadowed.update(collect_shadowed_names(prog))
         used = collect_called_names(prog)
         lines: list[str] = [_PY_PRELUDE.rstrip()]
         if used & _EXT_NAMES:
@@ -709,8 +745,9 @@ class PythonCodegen:
                 return f"__c_in({ls}, {rs})"
             return f"({ls} {node.op} {rs})"
         if isinstance(node, A.CallExpr):
-            # Fuse filter/map/sum pipelines with inline arrow lambdas into zero-allocation generator expressions.
-            if isinstance(node.callee, A.Ident) and node.callee.name == "sum" and len(node.args) == 1:
+            # Fuse filter/map/sum pipelines ONLY when none of sum/map/filter are shadowed anywhere.
+            can_fuse = not ({"sum", "map", "filter"} & self._shadowed)
+            if can_fuse and isinstance(node.callee, A.Ident) and node.callee.name == "sum" and len(node.args) == 1:
                 inner = node.args[0]
                 if isinstance(inner, A.CallExpr) and isinstance(inner.callee, A.Ident) and inner.callee.name == "map" and len(inner.args) == 2:
                     m_src, m_fn = inner.args
@@ -742,7 +779,7 @@ class PythonCodegen:
             if node.is_arrow and len(node.body) == 1 and isinstance(node.body[0], A.ReturnStmt):
                 return f"(lambda {self._params(node.params, depth)}: {self._expr(node.body[0].value, depth)})"
             fn_name = self._fresh("_ch_fn")
-            sub = PythonCodegen(self.file)
+            sub = PythonCodegen(self.file, shadowed=self._shadowed)
             sub._tmp = self._tmp
             sub_lines = [f"def {fn_name}({sub._params(node.params, 0)}):"]
             sub_lines.extend(sub._block(node.body, 1))
@@ -752,7 +789,7 @@ class PythonCodegen:
         if isinstance(node, A.MatchExpr):
             fn_name = self._fresh("_ch_match")
             sv = self._fresh("_ch_subj")
-            sub = PythonCodegen(self.file)
+            sub = PythonCodegen(self.file, shadowed=self._shadowed)
             sub._tmp = self._tmp
             s_expr = sub._expr(node.subject, 1)
             lines = [f"def {fn_name}():", *sub._emit_hoisted(1), f"    {sv} = {s_expr}"]

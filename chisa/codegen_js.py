@@ -334,13 +334,16 @@ class JsCodegen:
             return f"_ch_{name}"
         return name
 
-    def generate(self, prog: A.Program) -> str:
+    def generate(self, prog: A.Program, *, async_wrap: bool = False) -> str:
         lines: list[str] = [_JS_PRELUDE.rstrip()]
         if collect_called_names(prog) & _ML_NAMES:
             lines.append(_JS_ML_PRELUDE.rstrip())
         lines.append("")
+        # Wrap user program in a function scope so user bindings can cleanly shadow stdlib names (sum, map, filter, ...).
+        lines.append("(async () => {" if async_wrap else "(() => {")
         for s in prog.body:
-            lines.extend(self._stmt(s, 0))
+            lines.extend(self._stmt(s, 1))
+        lines.append("})();")
         return "\n".join(lines).rstrip() + "\n"
 
     def _stmt(self, node: A.Node, depth: int) -> list[str]:
@@ -588,26 +591,18 @@ def transpile_js(source: str, file: str = "<stdin>", *, async_mode: bool = False
     prog = optimize_program(bundle_program(parse_source(source, file), file))
     if not async_mode:
         return JsCodegen(file).generate(prog)
-    raw = JsCodegen(file).generate(prog)
-    # Remove sync http_* stubs when emitting async fetch versions.
+    raw = JsCodegen(file).generate(prog, async_wrap=True)
     for stub in (
         'const http_get = () => { throw new Error("http_get() is only available in Python/interpreter runtimes."); };\n',
         'const http_request = () => { throw new Error("http_request() is only available in Python/interpreter runtimes."); };\n',
         'const http_post = () => { throw new Error("http_post() is only available in Python/interpreter runtimes."); };\n',
     ):
         raw = raw.replace(stub, "")
-    # Prefix calls to http_get/http_post/http_request with await inside async wrapper.
     import re as _re
-    split_marker = "\n\n"
-    head_idx = raw.rfind("// Chisa ML runtime")
-    body_lines = raw.splitlines()
-    # Emit prelude untouched, then wrap user statements in an async IIFE.
-    prelude_end = 0
-    for i, ln in enumerate(body_lines):
-        if ln == "" and i > 10:
-            prelude_end = i + 1
-    prelude = "\n".join(body_lines[:prelude_end])
-    user_body = "\n".join(body_lines[prelude_end:])
+    marker = "\n(async () => {\n"
+    idx = raw.rfind(marker)
+    prelude = raw[:idx]
+    user_body = raw[idx + len(marker) :]
     user_body = _re.sub(r"\b(http_get|http_post|http_request)\s*\(", r"await \1(", user_body)
     user_body = _re.sub(r"\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", lambda m: ("async function " + m.group(1) + "("), user_body)
-    return prelude + "\n" + _JS_ASYNC_NET_PRELUDE + "\n(async () => {\n" + user_body + "\n})();\n"
+    return prelude + "\n" + _JS_ASYNC_NET_PRELUDE + marker + user_body
