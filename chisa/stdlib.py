@@ -208,6 +208,10 @@ BUILTIN_SIGNATURES: dict[str, str] = {
     "mse_loss": "mse_loss(pred, target) -> float",
     "train_linear": "train_linear(X, y, lr = 0.05, epochs = 200) -> map",
     "train_mlp": "train_mlp(X, y, hidden = 8, lr = 0.05, epochs = 300) -> map",
+    "train_mlp_adam": "train_mlp_adam(X, y, hidden = 16, lr = 0.01, epochs = 300) -> map",
+    "train_test_split": "train_test_split(X, y, test_ratio = 0.2) -> map",
+    "one_hot": "one_hot(labels, num_classes) -> list[list[float]]",
+    "cross_entropy_loss": "cross_entropy_loss(probs, targets) -> float",
     "predict_mlp": "predict_mlp(model, x) -> float | list",
     **EXT_SIGNATURES,
 }
@@ -307,6 +311,10 @@ BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
     "mse_loss": (2, 2),
     "train_linear": (2, 4),
     "train_mlp": (2, 5),
+    "train_mlp_adam": (2, 5),
+    "train_test_split": (2, 3),
+    "one_hot": (2, 2),
+    "cross_entropy_loss": (2, 2),
     "predict_mlp": (2, 2),
     **EXT_ARITY,
 }
@@ -577,6 +585,10 @@ def build_builtins(
         "mse_loss": _ml.mse_loss,
         "train_linear": _ml.train_linear,
         "train_mlp": lambda x, y, hidden=8, lr=0.05, epochs=300: _ml.train_mlp(ml_state, x, y, int(hidden), float(lr), int(epochs)),
+        "train_mlp_adam": lambda x, y, hidden=16, lr=0.01, epochs=300: _ml.train_mlp_adam(ml_state, x, y, int(hidden), float(lr), int(epochs)),
+        "train_test_split": lambda x, y, ratio=0.2: _ml.train_test_split(ml_state, x, y, float(ratio)),
+        "one_hot": _ml.one_hot,
+        "cross_entropy_loss": _ml.cross_entropy_loss,
         "predict_mlp": _ml.predict_mlp,
     }
     core.update(ext_builtins)

@@ -2,6 +2,20 @@
 
 All notable changes to Chisa follow [Semantic Versioning](https://semver.org/). Alpha releases (`-alpha.N`) are kept separate from stable `1.0.0`.
 
+## [0.8.0-beta.1] - 2026-12-30
+
+### Changed
+- Promoted package classifier in `pyproject.toml` from `3 - Alpha` to `4 - Beta` (`0.8.0b1`).
+- Published official GitHub prerelease assets (`.vsix`, reproducible archives, `bench-report.json`, `SHA256SUMS.txt`).
+
+### Added
+- AST optimization pass (`chisa/optimizer.py`): constant folding and safe proven-numeric `+` specialization (`docs/COMPILER_OPT.md`).
+- ML upgrades across Python & JS: `train_mlp_adam` (Adam optimizer), `train_test_split`, `one_hot`, and `cross_entropy_loss`.
+- Starter registry (`registry_seed/`) with 3 tested packages (`strkit`, `statkit`, `envkit`) plus `scripts/build_registry_seed.py` and `scripts/sync_advisories.py`.
+- 50 MiB tar decompression-bomb guard in `chisa/pkg.py`.
+- Automated security self-audit suite (`tests/test_security_audit.py`) and `docs/SECURITY_AUDIT_REPORT.md`.
+- End-to-end stdio LSP subprocess integration test, complete VS Code Marketplace metadata (`editors/vscode/`), `docs/TUTORIAL.md`, and CI `--json` benchmark artifact uploads.
+
 ## [0.7.0-alpha.1] - 2026-12-30
 
 ### Added

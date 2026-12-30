@@ -18,6 +18,7 @@ from .errors import ChisaError, ChisaLexError, ChisaParseError, ChisaRuntimeErro
 from .formatter import format_source
 from .interpreter import Interpreter
 from .ml import Tensor, ml_backend
+from .optimizer import optimize_program
 from .parser import parse_source
 from .security import SecurityPolicy
 from .spec import VERSION, get_spec
@@ -69,6 +70,7 @@ def _compile_fast(source: str, prog: Any, file: str) -> tuple[Any, str, dict[int
     if cached is not None:
         return cached
 
+    optimize_program(prog)
     gen = PythonCodegen(file)
     body_lines: list[str] = ["def __ch_main__():"]
     line_map: dict[int, int] = {}

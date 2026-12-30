@@ -1,4 +1,4 @@
-# Chisa Standard Library & ML Reference (v0.6.0-alpha.1)
+# Chisa Standard Library & ML Reference (v0.8.0-beta.1)
 
 Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spec --json` for the live generated copy.
 
@@ -147,6 +147,10 @@ Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spe
 | `accuracy` | `accuracy(pred, target) -> float` | `(2, 2)` | Classification accuracy (0.5 threshold on binary targets). |
 | `train_linear` | `train_linear(X, y, lr = 0.05, epochs = 200) -> map` | `(2, 4)` | Analytic MSE gradient descent; returns `{loss, weights, bias, epochs, backend}`. |
 | `train_mlp` | `train_mlp(X, y, hidden = 8, lr = 0.05, epochs = 300) -> map` | `(2, 5)` | Deterministic 2-layer ReLU MLP with analytic backprop. |
+| `train_mlp_adam` | `train_mlp_adam(X, y, hidden = 16, lr = 0.01, epochs = 300) -> map` | `(2, 5)` | 2-layer ReLU MLP with Adam optimizer (Python + JS). |
+| `train_test_split` | `train_test_split(X, y, test_ratio = 0.2) -> map` | `(2, 3)` | Seeded train/test dataset split. |
+| `one_hot` | `one_hot(labels, num_classes) -> list[list[float]]` | `(2, 2)` | Integer class index to one-hot float vectors. |
+| `cross_entropy_loss` | `cross_entropy_loss(probs, targets) -> float` | `(2, 2)` | Clamped finite-checked cross-entropy loss. |
 | `predict_mlp` | `predict_mlp(model, x) -> float \| list` | `(2, 2)` | Forward inference on a model map from `train_mlp`. |
 | `save_model` | `save_model(model, path) -> str` | `(2, 2)` | Save model map as portable JSON (**blocked** in sandbox). |
 | `load_model` | `load_model(path) -> map` | `(1, 1)` | Load portable JSON model map (**blocked** in sandbox). |

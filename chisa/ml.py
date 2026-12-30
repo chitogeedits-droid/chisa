@@ -722,3 +722,198 @@ def save_model(model: Any, path: Any) -> str:
 def load_model(path: Any) -> Any:
     """Load a portable JSON model map saved by save_model()."""
     return json.loads(Path(str(path)).read_text(encoding="utf-8"))
+
+
+def train_test_split(state: MlState, x_in: Any, y_in: Any, test_ratio: float = 0.2) -> dict[str, Any]:
+    """Deterministically split paired X and y datasets into train/test partitions."""
+    x_rows = x_in.to_list() if isinstance(x_in, Tensor) else list(x_in)
+    y_rows = y_in.to_list() if isinstance(y_in, Tensor) else list(y_in)
+    if len(x_rows) != len(y_rows):
+        raise ValueError(f"train_test_split() length mismatch: X={len(x_rows)}, y={len(y_rows)}.")
+    n = len(x_rows)
+    if n < 2:
+        raise ValueError("train_test_split() requires at least 2 samples.")
+    ratio = min(0.9, max(0.05, float(test_ratio)))
+    idxs = list(range(n))
+    state.rng.shuffle(idxs)
+    n_test = max(1, int(round(n * ratio)))
+    te_idx, tr_idx = idxs[:n_test], idxs[n_test:]
+    return {
+        "x_train": [x_rows[i] for i in tr_idx],
+        "y_train": [y_rows[i] for i in tr_idx],
+        "x_test": [x_rows[i] for i in te_idx],
+        "y_test": [y_rows[i] for i in te_idx],
+    }
+
+
+def one_hot(labels: Any, num_classes: int) -> list[list[float]]:
+    """Convert integer class indices into one-hot float vectors."""
+    k = int(num_classes)
+    if k <= 0:
+        raise ValueError("one_hot() num_classes must be > 0.")
+    out: list[list[float]] = []
+    for lbl in labels:
+        idx = int(lbl)
+        if idx < 0 or idx >= k:
+            raise ValueError(f"one_hot() label {idx} out of range [0, {k}).")
+        row = [0.0] * k
+        row[idx] = 1.0
+        out.append(row)
+    return out
+
+
+def cross_entropy_loss(probs: Any, targets: Any) -> float:
+    """Numerically clamped cross-entropy loss for probability distributions."""
+    p_rows = probs.to_list() if isinstance(probs, Tensor) else list(probs)
+    t_rows = targets.to_list() if isinstance(targets, Tensor) else list(targets)
+    if p_rows and not isinstance(p_rows[0], list):
+        p_rows = [p_rows]
+    if t_rows and not isinstance(t_rows[0], list):
+        t_rows = [t_rows]
+    if len(p_rows) != len(t_rows):
+        raise ValueError("cross_entropy_loss() batch size mismatch.")
+    eps = 1e-12
+    total = 0.0
+    for pr, tr in zip(p_rows, t_rows):
+        for p, t in zip(pr, tr):
+            if float(t) != 0.0:
+                total -= float(t) * math.log(max(eps, min(1.0, float(p))))
+    return assert_finite(total / max(1, len(p_rows)), "cross_entropy_loss")
+
+
+def train_mlp_adam(
+    state: MlState,
+    x_in: Any,
+    y_in: Any,
+    hidden: int = 16,
+    lr: float = 0.01,
+    epochs: int = 300,
+) -> dict[str, Any]:
+    """2-layer ReLU MLP trained with Adam optimizer (NumPy accelerated + pure-Python fallback)."""
+    x = x_in if isinstance(x_in, Tensor) else make_tensor(x_in)
+    y = y_in if isinstance(y_in, Tensor) else make_tensor(y_in)
+    if len(x.shape) != 2:
+        raise ValueError(f"train_mlp_adam() expects 2D X tensor (N, F), got {list(x.shape)}.")
+    n_samples, n_feat = x.shape
+    n_out = 1 if len(y.shape) == 1 else y.shape[1]
+    if y.shape[0] != n_samples:
+        raise ValueError(f"train_mlp_adam() sample mismatch: X={n_samples}, y={y.shape[0]}.")
+    h = max(1, int(hidden))
+    step = float(lr)
+    ep = max(1, int(epochs))
+    beta1, beta2, eps = 0.9, 0.999, 1e-8
+    rng = state.rng
+    sc1 = math.sqrt(2.0 / max(1, n_feat))
+    sc2 = math.sqrt(2.0 / max(1, h))
+    w1_i = [[rng.gauss(0.0, sc1) for _ in range(h)] for _ in range(n_feat)]
+    w2_i = [[rng.gauss(0.0, sc2) for _ in range(n_out)] for _ in range(h)]
+    scale = 2.0 / (n_samples * n_out)
+
+    if _use_numpy():
+        xa = _to_np(x)
+        ya = _np.asarray(y.data, dtype=_np.float64).reshape(n_samples, n_out)
+        params = [
+            _np.asarray(w1_i, dtype=_np.float64),
+            _np.zeros((1, h), dtype=_np.float64),
+            _np.asarray(w2_i, dtype=_np.float64),
+            _np.zeros((1, n_out), dtype=_np.float64),
+        ]
+        m = [_np.zeros_like(p) for p in params]
+        v = [_np.zeros_like(p) for p in params]
+        loss = 0.0
+        for t_step in range(1, ep + 1):
+            w1, b1, w2, b2 = params
+            z1 = xa @ w1 + b1
+            h1 = _np.maximum(z1, 0.0)
+            err = (h1 @ w2 + b2) - ya
+            loss = float(_np.mean(err * err))
+            if not math.isfinite(loss):
+                raise ValueError(f"Adam training diverged (non-finite loss: {loss}).")
+            do = err * scale
+            dw2 = h1.T @ do
+            db2 = _np.sum(do, axis=0, keepdims=True)
+            dh = (do @ w2.T) * (z1 > 0.0)
+            dw1 = xa.T @ dh
+            db1 = _np.sum(dh, axis=0, keepdims=True)
+            b1_corr = 1.0 - beta1 ** t_step
+            b2_corr = 1.0 - beta2 ** t_step
+            for idx, g in enumerate((dw1, db1, dw2, db2)):
+                m[idx] = beta1 * m[idx] + (1.0 - beta1) * g
+                v[idx] = beta2 * v[idx] + (1.0 - beta2) * (g * g)
+                m_hat = m[idx] / b1_corr
+                v_hat = v[idx] / b2_corr
+                params[idx] -= step * m_hat / (_np.sqrt(v_hat) + eps)
+        w1, b1, w2, b2 = params
+        return {
+            "loss": round(loss, 8),
+            "w1": w1.tolist(),
+            "b1": b1[0].tolist(),
+            "w2": w2.tolist(),
+            "b2": b2[0].tolist(),
+            "hidden": h,
+            "epochs": ep,
+            "optimizer": "adam",
+            "backend": "numpy",
+        }
+
+    # Pure-Python deterministic Adam fallback
+    params_py = [
+        [val for row in w1_i for val in row],
+        [0.0] * h,
+        [val for row in w2_i for val in row],
+        [0.0] * n_out,
+    ]
+    m_py = [[0.0] * len(p) for p in params_py]
+    v_py = [[0.0] * len(p) for p in params_py]
+    xd, yd = x.data, y.data
+    loss = 0.0
+    for t_step in range(1, ep + 1):
+        w1, b1, w2, b2 = params_py
+        dw1 = [0.0] * (n_feat * h)
+        db1 = [0.0] * h
+        dw2 = [0.0] * (h * n_out)
+        db2 = [0.0] * n_out
+        sq = 0.0
+        for i in range(n_samples):
+            xb = i * n_feat
+            yb = i * n_out
+            z1 = [b1[j] + sum(xd[xb + f] * w1[f * h + j] for f in range(n_feat)) for j in range(h)]
+            h1 = [z if z > 0.0 else 0.0 for z in z1]
+            do = [0.0] * n_out
+            for o in range(n_out):
+                err = (b2[o] + sum(h1[j] * w2[j * n_out + o] for j in range(h))) - yd[yb + o]
+                sq += err * err
+                g = err * scale
+                do[o] = g
+                db2[o] += g
+                for j in range(h):
+                    dw2[j * n_out + o] += g * h1[j]
+            for j in range(h):
+                if z1[j] > 0.0:
+                    dh = sum(do[o] * w2[j * n_out + o] for o in range(n_out))
+                    db1[j] += dh
+                    for f in range(n_feat):
+                        dw1[f * h + j] += dh * xd[xb + f]
+        loss = sq / (n_samples * n_out)
+        if not math.isfinite(loss):
+            raise ValueError(f"Adam training diverged (non-finite loss: {loss}).")
+        b1_corr = 1.0 - beta1 ** t_step
+        b2_corr = 1.0 - beta2 ** t_step
+        for pidx, grad in enumerate((dw1, db1, dw2, db2)):
+            mp, vp, pp = m_py[pidx], v_py[pidx], params_py[pidx]
+            for j, g in enumerate(grad):
+                mp[j] = beta1 * mp[j] + (1.0 - beta1) * g
+                vp[j] = beta2 * vp[j] + (1.0 - beta2) * g * g
+                pp[j] -= step * (mp[j] / b1_corr) / (math.sqrt(vp[j] / b2_corr) + eps)
+    w1, b1, w2, b2 = params_py
+    return {
+        "loss": round(loss, 8),
+        "w1": [w1[f * h : (f + 1) * h] for f in range(n_feat)],
+        "b1": b1,
+        "w2": [w2[j * n_out : (j + 1) * n_out] for j in range(h)],
+        "b2": b2,
+        "hidden": h,
+        "epochs": ep,
+        "optimizer": "adam",
+        "backend": "pure-python",
+    }

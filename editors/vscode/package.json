@@ -1,9 +1,19 @@
 {
   "name": "chisa-lang",
   "displayName": "Chisa Language Support",
-  "description": "Syntax highlighting, snippets, bracket folding, and LSP integration (diagnostics, hover, completion, go-to-definition, rename, formatting) for Chisa.",
-  "version": "0.7.0-alpha.1",
+  "description": "Syntax highlighting, snippets, bracket folding, and full stdio LSP (diagnostics, hover, completion, go-to-definition, document outline, rename, formatting) for Chisa.",
+  "version": "0.8.0-beta.1",
   "publisher": "chitogeedits-droid",
+  "license": "MIT",
+  "homepage": "https://github.com/chitogeedits-droid/chisa",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chitogeedits-droid/chisa.git"
+  },
+  "bugs": {
+    "url": "https://github.com/chitogeedits-droid/chisa/issues"
+  },
+  "keywords": ["chisa", "programming-language", "lsp", "ai", "transpiler"],
   "main": "./extension.js",
   "activationEvents": ["onLanguage:chisa"],
   "engines": {

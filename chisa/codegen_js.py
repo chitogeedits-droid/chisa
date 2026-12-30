@@ -6,6 +6,7 @@ import json
 
 from . import ast_nodes as A
 from .bundler import bundle_program, collect_called_names
+from .optimizer import optimize_program
 from .parser import parse_source
 
 _ML_NAMES = frozenset({
@@ -13,6 +14,7 @@ _ML_NAMES = frozenset({
     "shape", "check_shape", "assert_finite", "transpose", "matmul", "t_add", "t_sub",
     "t_mul", "relu", "sigmoid", "softmax", "dot", "norm", "l2_normalize", "cosine_sim",
     "standardize", "mean", "argmax", "mse_loss", "accuracy", "train_linear", "train_mlp",
+    "train_mlp_adam", "train_test_split", "one_hot", "cross_entropy_loss",
     "predict_mlp", "save_model", "load_model",
 })
 
@@ -280,6 +282,41 @@ const predict_mlp = (m, X) => {
 };
 const save_model = (m, p) => { write_file(p, JSON.stringify(m)); return String(p); };
 const load_model = p => JSON.parse(read_file(p));
+const train_test_split = (X, y, ratio = 0.2) => {
+  const idxs = shuffle(X.map((_, i) => i));
+  const nt = Math.max(1, Math.round(X.length * ratio));
+  const te = idxs.slice(0, nt), tr = idxs.slice(nt);
+  return { x_train: tr.map(i => X[i]), y_train: tr.map(i => y[i]), x_test: te.map(i => X[i]), y_test: te.map(i => y[i]) };
+};
+const one_hot = (labels, k) => labels.map(l => { const r = Array(Math.trunc(k)).fill(0); r[Math.trunc(l)] = 1; return r; });
+const cross_entropy_loss = (probs, targets) => {
+  const pr = Array.isArray(probs[0]) ? probs : [probs], tr = Array.isArray(targets[0]) ? targets : [targets];
+  let tot = 0;
+  for (let i = 0; i < pr.length; i++) for (let j = 0; j < pr[i].length; j++) if (tr[i][j] !== 0) tot -= tr[i][j] * Math.log(Math.max(1e-12, Math.min(1, pr[i][j])));
+  return assert_finite(tot / Math.max(1, pr.length), "cross_entropy_loss");
+};
+const train_mlp_adam = (X, y, hidden = 16, lr = 0.01, epochs = 300) => {
+  const n = X.length, f = X[0].length, h = Math.max(1, Math.trunc(hidden)), o = Array.isArray(y[0]) ? y[0].length : 1, sc = 2 / (n * o);
+  const w1 = Array.from({ length: f }, () => Array.from({ length: h }, () => __c_gauss(Math.sqrt(2 / f)))), b1 = Array(h).fill(0);
+  const w2 = Array.from({ length: h }, () => Array.from({ length: o }, () => __c_gauss(Math.sqrt(2 / h)))), b2 = Array(o).fill(0);
+  const mw1 = w1.map(r => r.map(() => 0)), vw1 = w1.map(r => r.map(() => 0)), mb1 = Array(h).fill(0), vb1 = Array(h).fill(0);
+  const mw2 = w2.map(r => r.map(() => 0)), vw2 = w2.map(r => r.map(() => 0)), mb2 = Array(o).fill(0), vb2 = Array(o).fill(0);
+  let loss = 0;
+  for (let ep = 1; ep <= Math.max(1, Math.trunc(epochs)); ep++) {
+    const dw1 = w1.map(r => r.map(() => 0)), db1 = Array(h).fill(0), dw2 = w2.map(r => r.map(() => 0)), db2 = Array(o).fill(0); let sq = 0;
+    for (let i = 0; i < n; i++) {
+      const z1 = b1.map((bj, j) => bj + X[i].reduce((s, xf, ff) => s + xf * w1[ff][j], 0)), h1 = z1.map(z => z > 0 ? z : 0), d = Array(o).fill(0);
+      for (let k = 0; k < o; k++) { const yv = Array.isArray(y[0]) ? y[i][k] : y[i]; const e = (b2[k] + h1.reduce((s, hj, j) => s + hj * w2[j][k], 0)) - yv; sq += e * e; d[k] = e * sc; db2[k] += d[k]; for (let j = 0; j < h; j++) dw2[j][k] += d[k] * h1[j]; }
+      for (let j = 0; j < h; j++) if (z1[j] > 0) { const dh = d.reduce((s, dk, k) => s + dk * w2[j][k], 0); db1[j] += dh; for (let ff = 0; ff < f; ff++) dw1[ff][j] += dh * X[i][ff]; }
+    }
+    loss = sq / (n * o); const bc1 = 1 - 0.9 ** ep, bc2 = 1 - 0.999 ** ep;
+    for (let ff = 0; ff < f; ff++) for (let j = 0; j < h; j++) { mw1[ff][j] = 0.9 * mw1[ff][j] + 0.1 * dw1[ff][j]; vw1[ff][j] = 0.999 * vw1[ff][j] + 0.001 * dw1[ff][j] ** 2; w1[ff][j] -= lr * (mw1[ff][j] / bc1) / (Math.sqrt(vw1[ff][j] / bc2) + 1e-8); }
+    for (let j = 0; j < h; j++) { mb1[j] = 0.9 * mb1[j] + 0.1 * db1[j]; vb1[j] = 0.999 * vb1[j] + 0.001 * db1[j] ** 2; b1[j] -= lr * (mb1[j] / bc1) / (Math.sqrt(vb1[j] / bc2) + 1e-8); }
+    for (let j = 0; j < h; j++) for (let k = 0; k < o; k++) { mw2[j][k] = 0.9 * mw2[j][k] + 0.1 * dw2[j][k]; vw2[j][k] = 0.999 * vw2[j][k] + 0.001 * dw2[j][k] ** 2; w2[j][k] -= lr * (mw2[j][k] / bc1) / (Math.sqrt(vw2[j][k] / bc2) + 1e-8); }
+    for (let k = 0; k < o; k++) { mb2[k] = 0.9 * mb2[k] + 0.1 * db2[k]; vb2[k] = 0.999 * vb2[k] + 0.001 * db2[k] ** 2; b2[k] -= lr * (mb2[k] / bc1) / (Math.sqrt(vb2[k] / bc2) + 1e-8); }
+  }
+  return { loss: Math.round(loss * 1e8) / 1e8, w1, b1, w2, b2, hidden: h, epochs: Math.max(1, Math.trunc(epochs)), optimizer: "adam", backend: "js-float64" };
+};
 '''
 
 
@@ -548,7 +585,7 @@ async function http_post(url, body = "", headers = null, timeout = 15) { return 
 '''
 
 def transpile_js(source: str, file: str = "<stdin>", *, async_mode: bool = False) -> str:
-    prog = bundle_program(parse_source(source, file), file)
+    prog = optimize_program(bundle_program(parse_source(source, file), file))
     if not async_mode:
         return JsCodegen(file).generate(prog)
     raw = JsCodegen(file).generate(prog)

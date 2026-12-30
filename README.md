@@ -1,8 +1,8 @@
-# Chisa `0.7.0-alpha.1`
+# Chisa `0.8.0-beta.1`
 
 **Chisa** (`.chisa` / `.csa`, `0.6.0-alpha.1`) is a zero-dependency, AI-friendly programming language designed to be unambiguous for both humans and coding agents. Every block closes with `end` (no whitespace traps), scripts execute through an in-process compiled fast path (`9.6x` faster than the AST interpreter on loops, `400x` on `fib(22)`), or transpile cleanly to standalone Python 3 and ES6+ JavaScript (within `1.03x`-`1.17x` of native loop speed).
 
-> **Release status:** `0.7.0-alpha.1` (alpha). Great for scripting, automation, config/rules engines, educational ML, and embedded Python tooling. See [ROADMAP.md](ROADMAP.md) for remaining items before `1.0.0`.
+> **Release status:** `0.8.0-beta.1` (Beta). Feature-complete core language, tested LSP + VS Code `.vsix` extension, starter package registry (`registry_seed/`), self-hostable registry server, automated security audit suite, and CI-reproduced benchmarks. See [ROADMAP.md](ROADMAP.md) for remaining gates before `1.0.0` (independent third-party security audit, public hosted registry, and external community adoption).
 
 ## Highlights
 
@@ -10,9 +10,11 @@
 - **Gradual type system (`chisa/types.py`):** Optional (`T?`), union (`A | B`), and generic (`list[T]`, `map[K, V]`) annotations checked both statically (`E4008`, `W4004`) and at runtime (`E3004`).
 - **Four execution modes:** Cached fast compiled CPython (`--engine fast`, default), policy-enforced AST interpreter (`--engine interp`), standalone Python 3 (`--target python`), and standalone ES6+ JavaScript (`--target js`) with recursive `use` bundling.
 - **Expanded standard library:** Filesystem/paths, JSON, regex, datetime, structured logging, HTTP (`http_get`/`http_post`/`http_request`), parameterized SQLite (`db_*`), thread concurrency (`spawn`/`await_task`/`await_all`), opt-in list-argv `run_cmd`, and ML/tensor primitives (NumPy-accelerated, optional PyTorch `matmul`, pure-Python and JS parity).
-- **Package manager + self-hosted registry (`chisa pkg`):** SemVer resolver with conflict detection, canonical SHA-256 `chisa.lock`, reproducible `.chpkg.tar.gz` packer, runnable HTTP registry server (`chisa pkg serve` + `Dockerfile`), HMAC-SHA256 and optional Ed25519 signing (`keygen`/`sign`/`verify-sig`), safe tar extraction, forbidden lifecycle scripts, and advisory auditing.
-- **Explicit security policy (`SecurityPolicy`):** Sandbox mode (`--safe`), wall-clock timeouts (`E3096`), `allowed_paths` traversal/symlink rejection (`E3012`), `use` import gating in sandbox (`E3011`), network caps (`E3013`), and `shell=False` opt-in subprocesses (`E3014`). See [SECURITY.md](SECURITY.md) for honest CPython threat-model limits.
-- **Developer tooling & LSP:** `chisa lsp` (diagnostics, hover, completion, go-to-definition, documentSymbol, rename, formatting), VS Code extension (`editors/vscode/`), `chisa lint`, `chisa fmt --check`, `chisa ast`, `chisa spec --json`, enhanced REPL, and Agent Skill (`skills/chisa-lang/`).
+- **Compiler optimizer (`chisa/optimizer.py`):** Compile-time constant folding, safe numeric `+` specialization, loop scope reuse, `O(1)` range loops, tree-shaken standalone preludes, and SHA-256 compiled-code caching.
+- **ML & AI primitives:** Slotted tensors, NumPy acceleration, optional PyTorch `matmul`, `train_linear`, `train_mlp`, `train_mlp_adam` (Adam optimizer), `train_test_split`, `one_hot`, `cross_entropy_loss`, `standardize`, `accuracy`, `save_model`/`load_model`, and full Python/JS parity.
+- **Package ecosystem (`chisa pkg` + `registry_seed/`):** Starter registry with 3 real packages (`strkit`, `statkit`, `envkit`), SemVer solver, conflict detection, SHA-256 `chisa.lock`, reproducible `.chpkg.tar.gz` (50 MiB bomb-guarded), self-hostable HTTP registry (`chisa pkg serve` + `Dockerfile`), advisory sync (`scripts/sync_advisories.py`), and HMAC-SHA256 / Ed25519 signing.
+- **Security (`SecurityPolicy` + audit suite):** Sandbox (`--safe`), wall-clock timeouts (`E3096`), `allowed_paths` traversal/symlink rejection (`E3012`), `use` gating (`E3011`), network caps (`E3013`), `shell=False` opt-in `run_cmd` (`E3014`), and automated self-audit (`tests/test_security_audit.py`, [SECURITY_AUDIT_REPORT.md](docs/SECURITY_AUDIT_REPORT.md)).
+- **VS Code extension & LSP:** Packaged `.vsix` extension (`scripts/build_vsix.py`, `editors/vscode/`) backed by tested end-to-end stdio LSP (`diagnostics`, `hover`, `completion`, `definition`, `documentSymbol`, `rename`, `formatting`), plus `chisa lint`, comment-preserving `chisa fmt`, enhanced REPL, and Agent Skill (`skills/chisa-lang/`).
 
 ## Quickstart
 
@@ -62,6 +64,7 @@ Full 20-topic index: [docs/INDEX.md](docs/INDEX.md)
 
 - [Getting Started](docs/GETTING_STARTED.md) | [Language Spec](docs/SPEC.md) | [Type System](docs/TYPE_SYSTEM.md)
 - [Standard Library](docs/STDLIB.md) | [Package Manager](docs/PACKAGE_MANAGER.md) | [Architecture](docs/ARCHITECTURE.md)
+- [Tutorial](docs/TUTORIAL.md) | [Compiler Optimizer](docs/COMPILER_OPT.md) | [Security Audit Report](docs/SECURITY_AUDIT_REPORT.md)
 - [Interop & API](docs/INTEROP.md) | [Performance](docs/PERFORMANCE.md) | [Security Model](docs/SECURITY_MODEL.md) | [Registry Server](docs/REGISTRY.md)
 - [Migration Guide](docs/MIGRATION.md) | [AI Guide](docs/AI_GUIDE.md) | [Roadmap](ROADMAP.md) | [Changelog](CHANGELOG.md)
 

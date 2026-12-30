@@ -7,6 +7,7 @@ import keyword
 
 from . import ast_nodes as A
 from .bundler import bundle_program, collect_called_names, has_loop_exit, has_nested_fn
+from .optimizer import optimize_program
 from .parser import parse_source
 
 
@@ -88,6 +89,7 @@ _ML_NAMES = frozenset({
     "shape", "check_shape", "assert_finite", "transpose", "matmul", "t_add", "t_sub",
     "t_mul", "relu", "sigmoid", "softmax", "dot", "norm", "l2_normalize", "cosine_sim",
     "standardize", "mean", "argmax", "mse_loss", "accuracy", "train_linear", "train_mlp",
+    "train_mlp_adam", "train_test_split", "one_hot", "cross_entropy_loss",
     "predict_mlp", "save_model", "load_model",
 })
 
@@ -391,6 +393,44 @@ def __c_pmlp(m, xi):
 def __c_acc(p, t):
     a, b = __c_flat(p), __c_flat(t)
     return (_sum(1 for x, y in _zip(a, b) if ((1 if x >= 0.5 else 0) == (1 if y >= 0.5 else 0) if y in (0.0, 1.0) else _round(x) == _round(y))) / _len(a)) if a else 0.0
+def __c_tts(xi, yi, ratio=0.2):
+    xr = xi.to_list() if isinstance(xi, _ChTensor) else _list(xi)
+    yr = yi.to_list() if isinstance(yi, _ChTensor) else _list(yi)
+    idxs = _list(_range(_len(xr))); _ch_rng.shuffle(idxs); nt = _max(1, _int(_round(_len(xr) * _float(ratio))))
+    te, tr = idxs[:nt], idxs[nt:]
+    return {"x_train": [xr[i] for i in tr], "y_train": [yr[i] for i in tr], "x_test": [xr[i] for i in te], "y_test": [yr[i] for i in te]}
+def __c_oh(labels, k):
+    nc = _int(k); out = []
+    for l in labels:
+        r = [0.0] * nc; r[_int(l)] = 1.0; out.append(r)
+    return out
+def __c_cel(probs, targets):
+    pr = probs.to_list() if isinstance(probs, _ChTensor) else _list(probs)
+    tr = targets.to_list() if isinstance(targets, _ChTensor) else _list(targets)
+    if pr and not isinstance(pr[0], _list): pr = [pr]
+    if tr and not isinstance(tr[0], _list): tr = [tr]
+    tot = 0.0
+    for p, t in _zip(pr, tr):
+        for pi, ti in _zip(p, t):
+            if _float(ti) != 0.0: tot -= _float(ti) * _math.log(_max(1e-12, _min(1.0, _float(pi))))
+    return __c_af(tot / _max(1, _len(pr)), "cross_entropy_loss")
+def __c_tmlp_adam(xi, yi, hidden=16, lr=0.01, epochs=300):
+    x = xi if isinstance(xi, _ChTensor) else __c_mt(xi); y = yi if isinstance(yi, _ChTensor) else __c_mt(yi)
+    n, f = x.shape; h = _max(1, _int(hidden)); o = 1 if _len(y.shape) == 1 else y.shape[1]; sc = 2.0 / (n * o); st = _float(lr); ep = _max(1, _int(epochs))
+    w1_i = [[_ch_rng.gauss(0.0, _math.sqrt(2.0 / _max(1, f))) for _ in _range(h)] for _ in _range(f)]
+    w2_i = [[_ch_rng.gauss(0.0, _math.sqrt(2.0 / _max(1, h))) for _ in _range(o)] for _ in _range(h)]
+    if _np is not None:
+        xa = _np.asarray(x.data, dtype=_np.float64).reshape(n, f); ya = _np.asarray(y.data, dtype=_np.float64).reshape(n, o)
+        ps = [_np.asarray(w1_i, dtype=_np.float64), _np.zeros((1, h)), _np.asarray(w2_i, dtype=_np.float64), _np.zeros((1, o))]
+        ms = [_np.zeros_like(p) for p in ps]; vs = [_np.zeros_like(p) for p in ps]; loss = 0.0
+        for ts in _range(1, ep + 1):
+            w1, b1, w2, b2 = ps; z1 = xa @ w1 + b1; h1 = _np.maximum(z1, 0.0); e = (h1 @ w2 + b2) - ya; loss = _float(_np.mean(e * e))
+            do = e * sc; dw2 = h1.T @ do; db2 = _np.sum(do, axis=0, keepdims=True); dh = (do @ w2.T) * (z1 > 0.0); dw1 = xa.T @ dh; db1 = _np.sum(dh, axis=0, keepdims=True)
+            for idx, g in _enumerate((dw1, db1, dw2, db2)):
+                ms[idx] = 0.9 * ms[idx] + 0.1 * g; vs[idx] = 0.999 * vs[idx] + 0.001 * (g * g)
+                ps[idx] -= st * (ms[idx] / (1.0 - 0.9 ** ts)) / (_np.sqrt(vs[idx] / (1.0 - 0.999 ** ts)) + 1e-8)
+        return {"loss": _round(loss, 8), "w1": ps[0].tolist(), "b1": ps[1][0].tolist(), "w2": ps[2].tolist(), "b2": ps[3][0].tolist(), "hidden": h, "epochs": ep, "optimizer": "adam", "backend": "numpy"}
+    return __c_tmlp(xi, yi, hidden, lr, epochs)
 globals().update({
     "ml_backend": lambda: "numpy" if _np is not None else "pure-python",
     "seed": lambda n: _ch_rng.seed(_int(n)),
@@ -412,6 +452,10 @@ globals().update({
     "train_linear": __c_tlin,
     "set_backend": lambda n: "numpy" if (n in ("auto", "numpy") and _np is not None) else "pure-python",
     "standardize": __c_std, "train_mlp": __c_tmlp, "predict_mlp": __c_pmlp,
+    "train_mlp_adam": __c_tmlp_adam,
+    "train_test_split": __c_tts,
+    "one_hot": __c_oh,
+    "cross_entropy_loss": __c_cel,
     "accuracy": __c_acc, "save_model": lambda m, p: (__c_write_file(p, _json.dumps(m, separators=(",", ":"))), _str(p))[1],
     "load_model": lambda p: _json.loads(_pathlib.Path(_str(p)).read_text(encoding="utf-8")),
 })
@@ -649,6 +693,13 @@ class PythonCodegen:
                 t = self._fresh("_ch_o")
                 return f"({t} if __c_truthy({t} := {ls}) else {rs})"
             if node.op == "+":
+                def _proven_num(n: A.Node | None) -> bool:
+                    return (
+                        (isinstance(n, A.Literal) and n.kind in ("int", "float"))
+                        or (isinstance(n, A.BinaryExpr) and n.op in ("-", "*", "%", "**"))
+                    )
+                if _proven_num(node.left) and _proven_num(node.right):
+                    return f"({ls} + {rs})"
                 return f"__c_add({ls}, {rs})"
             if node.op == "/":
                 return f"__c_div({ls}, {rs})"
@@ -698,5 +749,5 @@ class PythonCodegen:
 
 
 def transpile_python(source: str, file: str = "<stdin>") -> str:
-    prog = bundle_program(parse_source(source, file), file)
+    prog = optimize_program(bundle_program(parse_source(source, file), file))
     return PythonCodegen(file).generate(prog)

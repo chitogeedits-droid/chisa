@@ -26,6 +26,10 @@ Complete index covering all 20 documentation topics, verified against the live i
 | 20 | Migration guide | [MIGRATION.md](MIGRATION.md) |
 
 Additional guides:
+- [TUTORIAL.md](TUTORIAL.md): end-to-end starter project walkthrough using `registry_seed/`
+- [COMPILER_OPT.md](COMPILER_OPT.md): AST constant folding and numeric specialization pass
+- [SECURITY_AUDIT_REPORT.md](SECURITY_AUDIT_REPORT.md): automated 8-category exploit test matrix
+- [REGISTRY.md](REGISTRY.md): self-hosted registry server and cryptographic signing
 - [AI_GUIDE.md](AI_GUIDE.md): compact prompt reference for LLM/agent code generation
 - [../skills/chisa-lang/SKILL.md](../skills/chisa-lang/SKILL.md): drop-in Agent Skill
 - [../ROADMAP.md](../ROADMAP.md): honest alpha status and path to `1.0.0`

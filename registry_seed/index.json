@@ -1,0 +1,32 @@
+{
+  "advisories": [],
+  "packages": {
+    "envkit": {
+      "1.0.0": {
+        "archive": "packages/envkit-1.0.0.chpkg.tar.gz",
+        "dependencies": {},
+        "entry": "main.chisa",
+        "integrity": "sha256-8f42950719123a4ebac68628a5705c53f34ee92a2cc4b42c0244ff24b0bc70e6",
+        "version": "1.0.0"
+      }
+    },
+    "statkit": {
+      "1.0.0": {
+        "archive": "packages/statkit-1.0.0.chpkg.tar.gz",
+        "dependencies": {},
+        "entry": "main.chisa",
+        "integrity": "sha256-d230245f6ccabeb1df2927def190182d48cdce60a8b88f08009331a229c4cedd",
+        "version": "1.0.0"
+      }
+    },
+    "strkit": {
+      "1.0.0": {
+        "archive": "packages/strkit-1.0.0.chpkg.tar.gz",
+        "dependencies": {},
+        "entry": "main.chisa",
+        "integrity": "sha256-86432c3cc90c7a0a3b843721a0ce8c14dda5209b163d8d4998874b3bb98945ec",
+        "version": "1.0.0"
+      }
+    }
+  }
+}

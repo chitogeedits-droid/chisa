@@ -221,12 +221,16 @@ def pack_package(project_dir: Path, out_dir: Path) -> tuple[Path, str]:
     return archive_path, sha256_bytes(archive_bytes)
 
 
+_MAX_ARCHIVE_UNPACKED_BYTES = 50 * 1024 * 1024  # 50 MiB zip/tar bomb guard
+
+
 def _safe_extract_tar(archive_bytes: bytes, dest_dir: Path) -> None:
-    """Safely extract tar.gz rejecting traversal, absolute paths, symlinks, hardlinks, and device nodes."""
+    """Safely extract tar.gz rejecting traversal, absolute paths, symlinks, hardlinks, device nodes, and bombs."""
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     root = dest_dir.resolve()
+    total_written = 0
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tf:
         for member in tf.getmembers():
             if member.issym() or member.islnk() or member.isdev() or member.isfifo():
@@ -239,13 +243,19 @@ def _safe_extract_tar(archive_bytes: bytes, dest_dir: Path) -> None:
                 target.relative_to(root)
             except ValueError as exc:
                 raise ValueError(f"Archive entry escapes target dir: {member.name!r}") from exc
+            if member.size < 0 or total_written + member.size > _MAX_ARCHIVE_UNPACKED_BYTES:
+                raise ValueError("Archive exceeds maximum unpacked size limit (50 MiB).")
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
             elif member.isfile():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 src = tf.extractfile(member)
                 if src is not None:
-                    target.write_bytes(src.read())
+                    chunk = src.read(_MAX_ARCHIVE_UNPACKED_BYTES - total_written + 1)
+                    total_written += len(chunk)
+                    if total_written > _MAX_ARCHIVE_UNPACKED_BYTES:
+                        raise ValueError("Archive decompression bomb detected (exceeds 50 MiB).")
+                    target.write_bytes(chunk)
 
 
 def publish_to_registry(project_dir: Path, registry_dir: Path) -> dict[str, Any]:

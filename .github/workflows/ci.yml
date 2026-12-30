@@ -25,22 +25,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run full test suite (unit, parity, types, stdlib, pkg, security, LSP, fuzz)
+      - name: Run full test suite (parity, types, stdlib, pkg, security audit, LSP subprocess, fuzz)
         run: python -m unittest discover -s tests -v
-      - name: Verify CLI, linting, formatting, and cross-runtime builds
+      - name: Verify CLI, linting, formatting, starter registry, and cross-runtime builds
         shell: bash
         run: |
           python -m chisa --version
           python -m chisa spec --json > /dev/null
           python -m chisa lint examples/pipeline.chisa
           python -m chisa lint examples/train_ai.chisa
+          python -m chisa lint examples/structs_and_methods.chisa
           python -c "import pathlib, chisa; s = pathlib.Path('examples/pipeline.chisa').read_text(encoding='utf-8'); a = chisa.format_code(s); assert a == chisa.format_code(a)"
           python -m chisa run examples/hello.chisa
           python -m chisa build examples/pipeline.chisa --target js | node
           python -m chisa build examples/pipeline.chisa --target python | python
           python -m chisa build examples/train_ai.chisa --target js | node
           python -m chisa build examples/train_ai.chisa --target python | python
-      - name: Verify benchmark suite executes cleanly
-        run: python benchmarks/bench_suite.py
-      - name: Verify package metadata and VS Code JSON manifests
-        run: python -c "import json, pathlib; [json.loads(p.read_text(encoding='utf-8')) for p in pathlib.Path('editors/vscode').rglob('*.json')]"
+          node --check editors/vscode/extension.js
+      - name: Build VS Code VSIX package
+        run: python scripts/build_vsix.py
+      - name: Run reproducible benchmark suite (JSON report)
+        run: python benchmarks/bench_suite.py --json bench-report.json
+      - name: Upload benchmark report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: bench-report.json
