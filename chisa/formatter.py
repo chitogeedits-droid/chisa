@@ -8,10 +8,54 @@ from . import ast_nodes as A
 from .parser import parse_source
 
 
+def _extract_comments(source: str) -> dict[int, str]:
+    """Extract `# ...` comments outside string literals, keyed by 1-based line number."""
+    comments: dict[int, str] = {}
+    for ln_no, line in enumerate(source.splitlines(), start=1):
+        in_q: str | None = None
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_q:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_q:
+                    in_q = None
+            else:
+                if ch in ('"', "'"):
+                    in_q = ch
+                elif ch == "#":
+                    comments[ln_no] = line[i:].rstrip()
+                    break
+            i += 1
+    return comments
+
+
 def format_source(source: str, file: str = "<stdin>") -> str:
     prog = parse_source(source, file)
-    lines = [_fmt_stmt(s, 0) for s in prog.body]
-    return "\n".join(lines) + ("\n" if lines else "")
+    comments = _extract_comments(source)
+    out_lines: list[str] = []
+    emitted_comment_lines: set[int] = set()
+    prev_stmt_line = 0
+    for s in prog.body:
+        s_line = getattr(s, "line", 0)
+        # Emit any standalone comment lines appearing strictly before this statement.
+        for c_ln in sorted(comments):
+            if c_ln > prev_stmt_line and c_ln < s_line and c_ln not in emitted_comment_lines:
+                out_lines.append(comments[c_ln])
+                emitted_comment_lines.add(c_ln)
+        formatted = _fmt_stmt(s, 0)
+        # Re-attach single-line trailing comment if present on the same source line.
+        if s_line in comments and "\n" not in formatted and comments[s_line] not in formatted and s_line not in emitted_comment_lines:
+            formatted = f"{formatted}  {comments[s_line]}"
+            emitted_comment_lines.add(s_line)
+        out_lines.append(formatted)
+        prev_stmt_line = max(prev_stmt_line, s_line)
+    for c_ln in sorted(comments):
+        if c_ln not in emitted_comment_lines:
+            out_lines.append(comments[c_ln])
+    return "\n".join(out_lines) + ("\n" if out_lines else "")
 
 
 def _ind(depth: int) -> str:
@@ -88,6 +132,16 @@ def _fmt_stmt(node: A.Node, depth: int) -> str:
     if isinstance(node, A.UseStmt):
         alias = f" as {node.alias}" if node.alias else ""
         return f"{pad}use {json.dumps(node.path, ensure_ascii=False)}{alias}"
+    if isinstance(node, A.StructDecl):
+        out = [f"{pad}struct {node.name}"]
+        for f in node.fields:
+            ann = f": {f.type_ann}" if f.type_ann else ""
+            dflt = f" = {_fmt_expr(f.default, depth + 1)}" if f.default is not None else ""
+            out.append(f"{pad}  {f.name}{ann}{dflt}")
+        for m in node.methods:
+            out.append(_fmt_stmt(m, depth + 1))
+        out.append(f"{pad}end")
+        return "\n".join(out)
     return f"{pad}{_fmt_expr(node)}"
 
 

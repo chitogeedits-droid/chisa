@@ -120,9 +120,39 @@ def _handle_pkg(ns: argparse.Namespace) -> int:
         print(f"updated {len(lock['packages'])} package(s); refreshed chisa.lock")
         return 0
     if action == "publish":
-        res = chisa_pkg.publish_to_registry(proj, Path(ns.registry).resolve())
+        if ns.registry.startswith("http://") or ns.registry.startswith("https://"):
+            import os
+            tok = ns.auth_token or os.environ.get("CHISA_REGISTRY_TOKEN", "")
+            res = chisa_pkg.publish_remote(proj, ns.registry, tok, signing_key=ns.signing_key or "")
+        else:
+            res = chisa_pkg.publish_to_registry(proj, Path(ns.registry).resolve())
         print(json.dumps(res, indent=2))
         return 0
+    if action == "serve":
+        from .registry_server import serve_registry
+        return serve_registry(Path(ns.registry).resolve(), host=ns.host, port=ns.port, auth_token=ns.auth_token)
+    if action == "keygen":
+        if ns.alg == "ed25519":
+            try:
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # type: ignore[import-not-found]
+                from cryptography.hazmat.primitives import serialization  # type: ignore[import-not-found]
+            except Exception as exc:
+                raise ValueError("Ed25519 keygen requires 'cryptography'. Use --alg hmac-sha256 or pip install cryptography.") from exc
+            priv = Ed25519PrivateKey.generate()
+            priv_hex = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()).hex()
+            pub_hex = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+            print(json.dumps({"alg": "ed25519", "private_key": priv_hex, "public_key": pub_hex}, indent=2))
+        else:
+            print(json.dumps({"alg": "hmac-sha256", "key": chisa_pkg.generate_hmac_key()}, indent=2))
+        return 0
+    if action == "sign":
+        sig = chisa_pkg.sign_integrity(ns.integrity, ns.key, alg=ns.alg)
+        print(json.dumps(sig, indent=2))
+        return 0
+    if action == "verify-sig":
+        ok = chisa_pkg.verify_signature(ns.integrity, {"alg": ns.alg, "sig": ns.sig}, ns.key)
+        print(json.dumps({"valid": ok}))
+        return 0 if ok else 1
     if action in ("audit", "verify"):
         rep = chisa_pkg.audit_project(proj, registry=ns.registry)
         print(json.dumps(rep, indent=2))
@@ -166,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     p_build = sub.add_parser("build", help="Transpile (and bundle `use` imports) to standalone Python or JavaScript.")
     p_build.add_argument("file", help="Path to .chisa file (or '-' for stdin).")
     p_build.add_argument("--target", choices=["python", "js"], default="python", help="Target language.")
+    p_build.add_argument("--async-js", action="store_true", help="Emit async/await native fetch() HTTP support for JS target.")
     p_build.add_argument("-o", "--output", default="", help="Output file path (defaults to stdout).")
 
     for cname, chelp in (("check", "Parse and statically type-check a Chisa file."), ("lint", "Alias for check --strict.")):
@@ -187,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_pkg = sub.add_parser("pkg", help="Package manager (SemVer, SHA-256 lockfiles, local/HTTPS registry).")
     pkg_sub = p_pkg.add_subparsers(dest="pkg_cmd", required=True)
-    for sc in ("init", "add", "remove", "install", "update", "publish", "audit", "verify"):
+    for sc in ("init", "add", "remove", "install", "update", "publish", "audit", "verify", "serve", "keygen", "sign", "verify-sig"):
         sp = pkg_sub.add_parser(sc)
         sp.add_argument("--dir", default=".", help="Project directory (default: .).")
         if sc == "init":
@@ -205,7 +236,25 @@ def main(argv: list[str] | None = None) -> int:
             if sc == "install":
                 sp.add_argument("--frozen", action="store_true")
         elif sc == "publish":
-            sp.add_argument("--registry", required=True, help="Local registry directory path.")
+            sp.add_argument("--registry", required=True, help="Local registry directory or HTTP(S) registry URL.")
+            sp.add_argument("--auth-token", default=None)
+            sp.add_argument("--signing-key", default="")
+        elif sc == "serve":
+            sp.add_argument("--registry", default="./registry", help="Registry directory to serve.")
+            sp.add_argument("--host", default="127.0.0.1")
+            sp.add_argument("--port", type=int, default=8765)
+            sp.add_argument("--auth-token", default=None)
+        elif sc == "keygen":
+            sp.add_argument("--alg", choices=["hmac-sha256", "ed25519"], default="hmac-sha256")
+        elif sc == "sign":
+            sp.add_argument("integrity")
+            sp.add_argument("--key", required=True)
+            sp.add_argument("--alg", choices=["hmac-sha256", "ed25519"], default="hmac-sha256")
+        elif sc == "verify-sig":
+            sp.add_argument("integrity")
+            sp.add_argument("--sig", required=True)
+            sp.add_argument("--key", required=True)
+            sp.add_argument("--alg", choices=["hmac-sha256", "ed25519"], default="hmac-sha256")
 
     sub.add_parser("repl", help="Start interactive REPL.")
     sub.add_parser("lsp", help="Start stdio JSON-RPC 2.0 Language Server (LSP).")
@@ -266,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         src, fname = _read_source(ns.file)
 
         if ns.cmd == "build":
-            out = transpile_python(src, fname) if ns.target == "python" else transpile_js(src, fname)
+            out = transpile_python(src, fname) if ns.target == "python" else transpile_js(src, fname, async_mode=ns.async_js)
             if ns.output:
                 op = Path(ns.output)
                 op.parent.mkdir(parents=True, exist_ok=True)

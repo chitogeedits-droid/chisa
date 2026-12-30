@@ -405,6 +405,24 @@ class JsCodegen:
             return out
         if isinstance(node, A.ThrowStmt):
             return [f"{pad}throw new Error(__c_fmt({self._expr(node.value, depth)}));"]
+        if isinstance(node, A.StructDecl):
+            s_params = [
+                f"{self._id(f.name)} = {self._expr(f.default, depth)}" if f.default is not None else self._id(f.name)
+                for f in node.fields
+            ]
+            out = [f"{pad}function {self._id(node.name)}({', '.join(s_params)}) {{"]
+            entries = [f'"__type": {json.dumps(node.name)}'] + [f"{json.dumps(f.name)}: {self._id(f.name)}" for f in node.fields]
+            out.append(f"{pad}  const _ch_self = {{{', '.join(entries)}}};")
+            for m in node.methods:
+                m_params = m.params[1:] if (m.params and m.params[0].name == "self") else m.params
+                out.append(f"{pad}  _ch_self[{json.dumps(m.name)}] = ({self._params(m_params, depth + 1)}) => {{")
+                out.append(f"{pad}    const self = _ch_self;")
+                for ms in m.body:
+                    out.extend(self._stmt(ms, depth + 2))
+                out.append(f"{pad}  }};")
+            out.append(f"{pad}  return _ch_self;")
+            out.append(f"{pad}}}")
+            return out
         return []
 
     def _params(self, params: list[A.Param], depth: int) -> str:
@@ -503,6 +521,56 @@ class JsCodegen:
         return "null"
 
 
-def transpile_js(source: str, file: str = "<stdin>") -> str:
+_JS_ASYNC_NET_PRELUDE = r'''// Async native fetch runtime (enabled with --async-js)
+async function http_request(method, url, body = null, headers = null, timeout = 15) {
+  const u = String(url).trim();
+  if (!u.startsWith("http://") && !u.startsWith("https://")) throw new Error("Only http:// and https:// URLs are permitted.");
+  const hdrs = (headers && typeof headers === "object") ? { ...headers } : {};
+  let payload = undefined;
+  if (body !== null && body !== undefined) {
+    if (typeof body === "object") { payload = JSON.stringify(body); if (!hdrs["Content-Type"]) hdrs["Content-Type"] = "application/json"; }
+    else { payload = String(body); }
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), Math.min(60, Math.max(0.1, Number(timeout) || 15)) * 1000);
+  try {
+    const resp = await fetch(u, { method: String(method).toUpperCase(), headers: hdrs, body: payload, signal: ctrl.signal });
+    const text = await resp.text();
+    const outHdrs = {};
+    resp.headers.forEach((v, k) => { outHdrs[k.toLowerCase()] = v; });
+    return { status: resp.status, headers: outHdrs, body: text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function http_get(url, timeout = 15) { return (await http_request("GET", url, null, null, timeout)).body; }
+async function http_post(url, body = "", headers = null, timeout = 15) { return (await http_request("POST", url, body, headers, timeout)).body; }
+'''
+
+def transpile_js(source: str, file: str = "<stdin>", *, async_mode: bool = False) -> str:
     prog = bundle_program(parse_source(source, file), file)
-    return JsCodegen(file).generate(prog)
+    if not async_mode:
+        return JsCodegen(file).generate(prog)
+    raw = JsCodegen(file).generate(prog)
+    # Remove sync http_* stubs when emitting async fetch versions.
+    for stub in (
+        'const http_get = () => { throw new Error("http_get() is only available in Python/interpreter runtimes."); };\n',
+        'const http_request = () => { throw new Error("http_request() is only available in Python/interpreter runtimes."); };\n',
+        'const http_post = () => { throw new Error("http_post() is only available in Python/interpreter runtimes."); };\n',
+    ):
+        raw = raw.replace(stub, "")
+    # Prefix calls to http_get/http_post/http_request with await inside async wrapper.
+    import re as _re
+    split_marker = "\n\n"
+    head_idx = raw.rfind("// Chisa ML runtime")
+    body_lines = raw.splitlines()
+    # Emit prelude untouched, then wrap user statements in an async IIFE.
+    prelude_end = 0
+    for i, ln in enumerate(body_lines):
+        if ln == "" and i > 10:
+            prelude_end = i + 1
+    prelude = "\n".join(body_lines[:prelude_end])
+    user_body = "\n".join(body_lines[prelude_end:])
+    user_body = _re.sub(r"\b(http_get|http_post|http_request)\s*\(", r"await \1(", user_body)
+    user_body = _re.sub(r"\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", lambda m: ("async function " + m.group(1) + "("), user_body)
+    return prelude + "\n" + _JS_ASYNC_NET_PRELUDE + "\n(async () => {\n" + user_body + "\n})();\n"

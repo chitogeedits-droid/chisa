@@ -131,6 +131,8 @@ class Parser:
             return A.ThrowStmt(line=tok.line, col=tok.col, value=val)
         if tok.kind == "USE":
             return self._parse_use()
+        if tok.kind == "STRUCT":
+            return self._parse_struct()
         if tok.kind == "IDENT" and tok.value in ("def", "function", "func") and self._peek().kind == "IDENT":
             raise self._err(
                 tok,
@@ -312,6 +314,26 @@ class Parser:
             self._advance()
             alias = str(self._expect("IDENT", "Expected alias name after 'as'.").value)
         return A.UseStmt(line=kw.line, col=kw.col, path=str(p_tok.value), alias=alias)
+
+    def _parse_struct(self) -> A.StructDecl:
+        kw = self._advance()
+        name_tok = self._expect("IDENT", "Expected struct name after 'struct'.")
+        fields: list[A.StructField] = []
+        methods: list[A.FnDecl] = []
+        self._skip_seps()
+        while self._cur().kind != "EOF" and self._cur().kind != "END":
+            if self._cur().kind == "FN":
+                methods.append(self._parse_fn_decl())
+            else:
+                f_tok = self._expect("IDENT", "Expected field name or 'fn' method inside struct.")
+                t_ann = self._parse_type_ann()
+                default: A.Node | None = None
+                if self._match("EQ"):
+                    default = self._parse_expr()
+                fields.append(A.StructField(line=f_tok.line, col=f_tok.col, name=str(f_tok.value), type_ann=t_ann, default=default))
+            self._skip_seps()
+        self._expect("END", f"Expected 'end' to close struct '{name_tok.value}'.")
+        return A.StructDecl(line=kw.line, col=kw.col, name=str(name_tok.value), fields=fields, methods=methods)
 
     # Expressions
     def _parse_expr(self) -> A.Node:

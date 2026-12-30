@@ -2,7 +2,7 @@
   "name": "chisa-lang",
   "displayName": "Chisa Language Support",
   "description": "Syntax highlighting, snippets, bracket folding, and LSP integration (diagnostics, hover, completion, go-to-definition, rename, formatting) for Chisa.",
-  "version": "0.6.0-alpha.1",
+  "version": "0.7.0-alpha.1",
   "publisher": "chitogeedits-droid",
   "main": "./extension.js",
   "activationEvents": ["onLanguage:chisa"],

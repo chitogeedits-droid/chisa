@@ -127,6 +127,20 @@ class UseStmt(Node):
     alias: str = ""
 
 
+@dataclass(slots=True)
+class StructField(Node):
+    name: str = ""
+    type_ann: str | None = None
+    default: Node | None = None
+
+
+@dataclass(slots=True)
+class StructDecl(Node):
+    name: str = ""
+    fields: list[StructField] = field(default_factory=list)
+    methods: list[FnDecl] = field(default_factory=list)
+
+
 # Expressions
 @dataclass(slots=True)
 class Literal(Node):

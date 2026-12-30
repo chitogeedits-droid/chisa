@@ -146,6 +146,11 @@ def _iter_children(node: Any):
         for e in node.entries:
             if e.value is not None:
                 yield e.value
+    elif isinstance(node, A.StructDecl):
+        for f in node.fields:
+            if f.default is not None:
+                yield f.default
+        yield from node.methods
     elif isinstance(node, A.InterpString):
         for is_expr, payload in node.parts:
             if is_expr and payload is not None:
@@ -156,7 +161,7 @@ def collect_exports(stmts: list[A.Node]) -> list[str]:
     names: list[str] = []
     seen: set[str] = set()
     for s in stmts:
-        if isinstance(s, (A.LetStmt, A.FnDecl)):
+        if isinstance(s, (A.LetStmt, A.FnDecl, A.StructDecl)):
             if not s.name.startswith("_") and s.name not in seen:
                 seen.add(s.name)
                 names.append(s.name)
@@ -221,6 +226,8 @@ def has_strict_contracts(prog: A.Program) -> bool:
         if isinstance(n, A.LetStmt) and (n.is_const or n.type_ann):
             return True
         if isinstance(n, (A.FnDecl, A.FnExpr)) and (n.return_type or any(p.type_ann for p in n.params)):
+            return True
+        if isinstance(n, A.StructDecl) and any(f.type_ann for f in n.fields):
             return True
         stack.extend(_iter_children(n))
     return False

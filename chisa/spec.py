@@ -7,7 +7,7 @@ from typing import Any
 from .stdlib import BUILTIN_ARITY, BUILTIN_SIGNATURES, SANDBOX_BLOCKED
 from .tokens import KEYWORDS, TYPE_NAMES
 
-VERSION = "0.6.0-alpha.1"
+VERSION = "0.7.0-alpha.1"
 
 
 def get_spec() -> dict[str, Any]:

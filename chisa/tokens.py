@@ -23,6 +23,7 @@ KEYWORDS: dict[str, str] = {
     "try": "TRY",
     "catch": "CATCH",
     "throw": "THROW",
+    "struct": "STRUCT",
     "use": "USE",
     "end": "END",
     "and": "AND",

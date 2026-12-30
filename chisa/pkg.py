@@ -14,13 +14,16 @@ service requires separate server infrastructure.
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 import gzip
 import hashlib
+import hmac
 import io
 import json
 from pathlib import Path
 import re
+import secrets
 import shutil
 import tarfile
 from typing import Any
@@ -438,3 +441,89 @@ def audit_project(project_dir: Path, registry: str | None = None) -> dict[str, A
             if adv.get("package") == name and satisfies(ver, str(adv.get("range", "*"))):
                 findings.append({"severity": str(adv.get("severity", "high")), "package": name, "issue": str(adv.get("title", "Known advisory"))})
     return {"ok": len(findings) == 0, "findings": findings, "checked": len(pkgs)}
+
+
+def generate_hmac_key() -> str:
+    """Generate a CSPRNG hex signing key for HMAC-SHA256 package attestations."""
+    return secrets.token_hex(32)
+
+
+def sign_integrity(integrity: str, key: str, *, alg: str = "hmac-sha256") -> dict[str, str]:
+    """Create a cryptographic signature over a SHA-256 package integrity digest.
+
+    Uses zero-dependency HMAC-SHA256 by default, or asymmetric Ed25519 when
+    'alg=ed25519' and the optional 'cryptography' package is installed.
+    """
+    payload = integrity.encode("utf-8")
+    if alg == "hmac-sha256":
+        sig = hmac.new(key.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+        return {"alg": "hmac-sha256", "sig": sig}
+    if alg == "ed25519":
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # type: ignore[import-not-found]
+        except Exception as exc:
+            raise ValueError("Ed25519 signing requires 'cryptography'. Use --alg hmac-sha256 or pip install cryptography.") from exc
+        priv = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
+        sig_bytes = priv.sign(payload)
+        return {"alg": "ed25519", "sig": base64.b64encode(sig_bytes).decode("ascii")}
+    raise ValueError(f"Unsupported signing algorithm {alg!r}.")
+
+
+def verify_signature(integrity: str, signature: dict[str, str], key_or_pubkey: str) -> bool:
+    """Verify a signature object created by sign_integrity()."""
+    alg = str(signature.get("alg", ""))
+    sig_val = str(signature.get("sig", ""))
+    payload = integrity.encode("utf-8")
+    if alg == "hmac-sha256":
+        expected = hmac.new(key_or_pubkey.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, sig_val)
+    if alg == "ed25519":
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # type: ignore[import-not-found]
+        except Exception:
+            return False
+        try:
+            pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(key_or_pubkey))
+            pub.verify(base64.b64decode(sig_val.encode("ascii")), payload)
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def publish_remote(
+    project_dir: Path,
+    registry_url: str,
+    auth_token: str,
+    *,
+    signing_key: str = "",
+) -> dict[str, Any]:
+    """Pack and publish a validated package to a Chisa HTTP registry server."""
+    if registry_url.startswith("http://") and not (
+        registry_url.startswith("http://127.0.0.1") or registry_url.startswith("http://localhost")
+    ):
+        raise ValueError("Refusing insecure non-localhost HTTP publish. Use HTTPS.")
+    manifest = load_manifest(project_dir)
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        arc_path, digest = pack_package(project_dir, Path(td))
+        raw = arc_path.read_bytes()
+    body: dict[str, Any] = {
+        "manifest": manifest,
+        "archive_b64": base64.b64encode(raw).decode("ascii"),
+        "integrity": digest,
+    }
+    if signing_key:
+        body["signature"] = sign_integrity(digest, signing_key)
+    req = urllib.request.Request(
+        registry_url.rstrip("/") + "/api/publish",
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {auth_token}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+

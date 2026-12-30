@@ -564,6 +564,26 @@ class PythonCodegen:
             vs = self._expr(node.value, depth)
             pre = self._emit_hoisted(depth)
             return [*pre, f"{pad}raise RuntimeError(__c_fmt({vs}))"]
+        if isinstance(node, A.StructDecl):
+            s_params = []
+            for f in node.fields:
+                fnm = self._id(f.name)
+                s_params.append(f"{fnm}={self._expr(f.default, depth)}" if f.default is not None else fnm)
+            pre = self._emit_hoisted(depth)
+            out = [*pre, f"{pad}def {self._id(node.name)}({', '.join(s_params)}):"]
+            entries = [f"'__type': {json.dumps(node.name)}"] + [f"{json.dumps(f.name)}: {self._id(f.name)}" for f in node.fields]
+            out.append(f"{pad}    _ch_self = {{{', '.join(entries)}}}")
+            for m in node.methods:
+                m_params = m.params[1:] if (m.params and m.params[0].name == "self") else m.params
+                m_fn = self._fresh("_ch_m")
+                out.append(f"{pad}    def {m_fn}({self._params(m_params, depth + 1)}):")
+                out.append(f"{pad}        _ch_self_ref = _ch_self")
+                # Bind `self` cleanly via local alias.
+                out.append(f"{pad}        self = _ch_self_ref")
+                out.extend(self._block(m.body, depth + 2))
+                out.append(f"{pad}    _ch_self[{json.dumps(m.name)}] = {m_fn}")
+            out.append(f"{pad}    return _ch_self")
+            return out
         return [f"{pad}pass"]
 
     def _block(self, stmts: list[A.Node], depth: int) -> list[str]:

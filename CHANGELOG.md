@@ -2,6 +2,17 @@
 
 All notable changes to Chisa follow [Semantic Versioning](https://semver.org/). Alpha releases (`-alpha.N`) are kept separate from stable `1.0.0`.
 
+## [0.7.0-alpha.1] - 2026-12-30
+
+### Added
+- Self-hostable HTTP package registry server (`chisa/registry_server.py`, `chisa pkg serve`, `Dockerfile`) with Bearer auth, immutable version enforcement (`409`), safe archive path validation, `/api/publish`, and `/api/advisory`.
+- Cryptographic package signing (`chisa pkg keygen|sign|verify-sig`, `publish_remote`): zero-dep HMAC-SHA256 + optional asymmetric Ed25519 via `cryptography`.
+- `struct` declarations with typed default fields and `self` methods (full parity across Interpreter, Fast Compiled, Python 3, and ES6+ JS) + `examples/structs_and_methods.chisa`.
+- Comment-preserving formatter pass in `chisa/formatter.py` keeping standalone and trailing `#` comments cleanly and idempotently.
+- Async native `fetch()` JS output (`chisa build --target js --async-js`, `transpile_js(..., async_mode=True)`).
+- Zero-dependency VS Code `.vsix` builder (`scripts/build_vsix.py`), `editors/vscode/README.md`, and `.github/workflows/release.yml` tag release automation.
+- Documentation for self-hosting & signing in `docs/REGISTRY.md`.
+
 ## [0.6.0-alpha.1] - 2026-12-30
 
 ### Security

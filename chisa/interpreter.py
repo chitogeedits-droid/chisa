@@ -386,6 +386,30 @@ class Interpreter:
         if isinstance(node, A.UseStmt):
             return self._exec_use(node, env)
 
+        if isinstance(node, A.StructDecl):
+            def _ctor(*args: Any, _node: A.StructDecl = node, _env: Environment = env) -> dict[str, Any]:
+                if len(args) > len(_node.fields):
+                    raise self._err(_node, f"Struct '{_node.name}' expects at most {len(_node.fields)} argument(s), got {len(args)}.", code="E3007")
+                inst: dict[str, Any] = {"__type": _node.name}
+                for i, f in enumerate(_node.fields):
+                    if i < len(args):
+                        val = args[i]
+                    elif f.default is not None:
+                        val = self._eval_expr(f.default, _env)
+                    else:
+                        raise self._err(_node, f"Missing required field '{f.name}' for struct '{_node.name}'.", code="E3007")
+                    self._check_type(f, val, f.type_ann, f"field '{_node.name}.{f.name}'")
+                    inst[f.name] = val
+                for m in _node.methods:
+                    m_params = m.params[1:] if (m.params and m.params[0].name == "self") else m.params
+                    m_env = Environment(_env)
+                    m_env.define("self", inst)
+                    inst[m.name] = ChisaFunction(f"{_node.name}.{m.name}", m_params, m.body, m_env, m.return_type, self.file)
+                return inst
+
+            env.define(node.name, _ctor, is_const=True)
+            return _ctor
+
         raise self._err(node, f"Unsupported statement node: {node.__class__.__name__}.")
 
     def _exec_assign(self, node: A.AssignStmt, env: Environment) -> Any:

@@ -267,6 +267,35 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
             if node.alias:
                 scope.define(node.alias, var_type="map")
             return
+        if isinstance(node, A.StructDecl):
+            req = sum(1 for f in node.fields if f.default is None)
+            ftypes = [normalize_type(f.type_ann) if (f.type_ann and is_valid_type(f.type_ann)) else "any" for f in node.fields]
+            scope.define(node.name, is_const=True, var_type="fn", sig=(req, len(node.fields), ftypes, "map"))
+            seen_f: set[str] = set()
+            for f in node.fields:
+                if f.name in seen_f:
+                    err(f, "E4004", f"Duplicate field '{f.name}' in struct '{node.name}'.")
+                seen_f.add(f.name)
+                check_type_name(f, f.type_ann)
+                if f.default is not None:
+                    dt = check_expr(f.default, scope)
+                    if f.type_ann and is_valid_type(f.type_ann) and not _types_compatible(dt, normalize_type(f.type_ann)):
+                        err(f, "E4008", f"Default value type mismatch for '{node.name}.{f.name}'.")
+            for m in node.methods:
+                m_scope = _Scope(scope)
+                for p in m.params:
+                    check_type_name(p, p.type_ann)
+                    if p.default is not None:
+                        check_expr(p.default, scope)
+                    pt = "map" if p.name == "self" and not p.type_ann else (normalize_type(p.type_ann) if (p.type_ann and is_valid_type(p.type_ann)) else "any")
+                    m_scope.define(p.name, var_type=pt)
+                rt = normalize_type(m.return_type) if (m.return_type and is_valid_type(m.return_type)) else "any"
+                fn_stack.append((f"{node.name}.{m.name}", rt))
+                check_block(m.body, m_scope)
+                fn_stack.pop()
+                if rt not in ("any", "null") and not _always_returns(m.body):
+                    warn(m, "W4004", f"Method '{node.name}.{m.name}' declares return type '{rt}' but may exit without returning a value.")
+            return
 
     def check_expr(node: A.Node | None, scope: _Scope) -> str:
         if node is None:
@@ -390,6 +419,10 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
     for stmt in prog.body:
         if isinstance(stmt, A.FnDecl):
             root.define(stmt.name, is_const=False, var_type="fn", sig=_fn_sig(stmt.params, stmt.return_type))
+        elif isinstance(stmt, A.StructDecl):
+            req = sum(1 for f in stmt.fields if f.default is None)
+            ftypes = [normalize_type(f.type_ann) if (f.type_ann and is_valid_type(f.type_ann)) else "any" for f in stmt.fields]
+            root.define(stmt.name, is_const=True, var_type="fn", sig=(req, len(stmt.fields), ftypes, "map"))
 
     has_wildcard_use = any(isinstance(s, A.UseStmt) and not s.alias for s in prog.body)
     check_block(prog.body, root)

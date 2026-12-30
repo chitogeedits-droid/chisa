@@ -5,7 +5,7 @@ description: Write, check, format, run, transpile, embed, and train deterministi
 
 # Chisa Language Skill (`chisa-lang`)
 
-Chisa (`.chisa` / `.csa`, v0.6.0-alpha.1) is a zero-dependency programming language built to be unambiguous for both humans and AI agents. Every block ends with `end` (no indentation traps), scripts run natively via cached CPython compilation (`--engine fast`, default), `use` modules and `chisa_modules/` packages bundle automatically into standalone Python 3 or ES6+ JavaScript, gradual types support `T?`/`A | B`/`list[T]`/`map[K, V]`, `SecurityPolicy` enforces sandbox/timeout/path/net/process limits, `chisa pkg` handles SHA-256 lockfiles, and `chisa lsp` powers editor integration.
+Chisa (`.chisa` / `.csa`, v0.7.0-alpha.1) is a zero-dependency programming language built to be unambiguous for both humans and AI agents. Every block ends with `end` (no indentation traps), scripts support `struct` with `self` methods, run via cached CPython compilation (`--engine fast`, default), bundle `use` modules and `chisa_modules/` packages into standalone Python 3 or ES6+ JavaScript (including `--async-js` native `fetch()`), enforce gradual types (`T?`/`A | B`/`list[T]`/`map[K, V]`) and `SecurityPolicy`, ship `chisa pkg` (with self-hostable registry server + HMAC/Ed25519 signing), and include `chisa lsp` + VS Code `.vsix` packaging.
 
 Repository: `https://github.com/chitogeedits-droid/chisa`
 

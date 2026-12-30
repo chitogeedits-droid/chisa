@@ -69,6 +69,9 @@ def _collect_symbols(source: str, uri: str) -> list[dict[str, Any]]:
             if isinstance(s, A.FnDecl):
                 symbols.append({"name": s.name, "kind": 12, "line": max(0, s.line - 1), "col": max(0, s.col - 1)})
                 _walk(s.body)
+            elif isinstance(s, A.StructDecl):
+                symbols.append({"name": s.name, "kind": 23, "line": max(0, s.line - 1), "col": max(0, s.col - 1)})
+                _walk(s.methods)
             elif isinstance(s, A.LetStmt):
                 symbols.append({"name": s.name, "kind": 14 if s.is_const else 13, "line": max(0, s.line - 1), "col": max(0, s.col - 1)})
             elif isinstance(s, A.IfStmt):
