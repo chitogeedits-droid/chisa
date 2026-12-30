@@ -7,7 +7,7 @@ from typing import Any
 from .stdlib import BUILTIN_ARITY, BUILTIN_SIGNATURES, SANDBOX_BLOCKED
 from .tokens import KEYWORDS, TYPE_NAMES
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 
 def get_spec() -> dict[str, Any]:
@@ -60,7 +60,9 @@ def get_spec() -> dict[str, Any]:
         "memoryModel": {
             "nativeCompiledFastPath": True,
             "nativeNumpyMlAcceleration": True,
+            "optionalTorchGpuBackend": True,
             "standaloneUseBundling": True,
+            "builtInLspServer": True,
             "slottedTokensAndAst": True,
             "slottedFloatTensors": True,
             "lazyScopeConsts": True,

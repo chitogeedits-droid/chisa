@@ -123,11 +123,12 @@ See [examples/embed_python.py](examples/embed_python.py) for a full example.
 
 All core language features and standard library functions share matching semantics across the interpreter, generated Python, and generated JavaScript (for example, `6 / 2` formats as `3`, `null` and `true`/`false` format consistently, and empty lists/maps are falsy). The test suite in `tests/test_chisa.py` runs programs across all three backends and asserts identical output.
 
-## Limitations in v0.4.0
+## Limitations in v0.5.0
 
 - `http_get` works in `chisa run` (when not `--safe`) and standalone Python builds; sync JS runtimes raise a clear error.
-- Standalone Python/JS ML preludes are tree-shaken (emitted only when ML functions are called). Full `train_mlp`/`predict_mlp`/`standardize` run in Python/interpreter; JS ML currently includes core vector/similarity/linear-training helpers.
-- JavaScript `read_file`, `write_file`, `exists`, `env`, and `args` use Node APIs when running under Node and gracefully remain unavailable in browser environments.
+- Built-in LSP (`chisa lsp`) provides diagnostics, hover, completions, and formatting; VS Code extension scaffold lives in `editors/vscode/`.
+- Full ML/MLP training (`train_mlp`, `predict_mlp`, `standardize`, `matmul`, `transpose`, `relu`, `sigmoid`, `mse_loss`, `accuracy`, `save_model`, `load_model`) runs identically in interpreter, fast compiled, standalone Python (NumPy + optional PyTorch GPU via `set_backend("torch")`), and standalone Node.js builds.
+- JavaScript `read_file`, `write_file`, `exists`, `env`, `args`, `save_model`, and `load_model` use Node APIs when running under Node and remain unavailable in browser environments.
 
 ## Agent Skill
 

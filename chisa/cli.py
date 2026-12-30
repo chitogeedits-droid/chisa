@@ -113,15 +113,19 @@ def main(argv: list[str] | None = None) -> int:
     p_spec.add_argument("--json", action="store_true", help="Output JSON (default).")
 
     sub.add_parser("repl", help="Start interactive REPL.")
+    sub.add_parser("lsp", help="Start stdio JSON-RPC 2.0 Language Server (LSP) for editors.")
 
     # Shorthand: `chisa file.chisa [args...]` runs the file directly.
-    known_cmds = {"run", "eval", "build", "check", "fmt", "ast", "spec", "repl", "-h", "--help", "--version"}
+    known_cmds = {"run", "eval", "build", "check", "fmt", "ast", "spec", "repl", "lsp", "-h", "--help", "--version"}
     if args_list[0] not in known_cmds and not args_list[0].startswith("-"):
         args_list = ["run", *args_list]
 
     ns = parser.parse_args(args_list)
     if ns.cmd == "repl" or ns.cmd is None:
         return _run_repl()
+    if ns.cmd == "lsp":
+        from .lsp import run_stdio_lsp
+        return run_stdio_lsp()
 
     try:
         if ns.cmd == "spec":

@@ -181,6 +181,10 @@ BUILTIN_SIGNATURES: dict[str, str] = {
     "http_get": "http_get(url, timeout = 15) -> str",
     # Deterministic AI / ML / Tensor primitives (NumPy accelerated when installed, zero-dep fallback)
     "ml_backend": "ml_backend() -> str",
+    "set_backend": "set_backend(name) -> str",
+    "accuracy": "accuracy(pred, target) -> float",
+    "save_model": "save_model(model, path) -> str",
+    "load_model": "load_model(path) -> map",
     "seed": "seed(n) -> null",
     "shuffle": "shuffle(list) -> list",
     "batch": "batch(list, size) -> list",
@@ -275,6 +279,10 @@ BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
     "merge": (2, 2),
     "http_get": (1, 2),
     "ml_backend": (0, 0),
+    "set_backend": (1, 1),
+    "accuracy": (2, 2),
+    "save_model": (2, 2),
+    "load_model": (1, 1),
     "seed": (1, 1),
     "shuffle": (1, 1),
     "batch": (2, 2),
@@ -315,6 +323,8 @@ SANDBOX_BLOCKED: frozenset[str] = frozenset({
     "input",
     "sleep",
     "http_get",
+    "save_model",
+    "load_model",
 })
 
 
@@ -498,6 +508,10 @@ def build_builtins(
         "merge": _merge,
         "http_get": _http_get,
         "ml_backend": _ml.ml_backend,
+        "set_backend": _ml.set_backend,
+        "accuracy": _ml.accuracy,
+        "save_model": _ml.save_model,
+        "load_model": _ml.load_model,
         "seed": lambda n: ml_state.set_seed(int(n)),
         "shuffle": lambda xs: _ml.shuffle_items(ml_state, xs),
         "batch": _ml.batch_items,

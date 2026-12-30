@@ -9,10 +9,11 @@ from .bundler import bundle_program, collect_called_names
 from .parser import parse_source
 
 _ML_NAMES = frozenset({
-    "ml_backend", "seed", "shuffle", "batch", "tensor", "zeros", "ones", "randn",
+    "ml_backend", "set_backend", "seed", "shuffle", "batch", "tensor", "zeros", "ones", "randn",
     "shape", "check_shape", "assert_finite", "transpose", "matmul", "t_add", "t_sub",
     "t_mul", "relu", "sigmoid", "softmax", "dot", "norm", "l2_normalize", "cosine_sim",
-    "standardize", "mean", "argmax", "mse_loss", "train_linear", "train_mlp", "predict_mlp",
+    "standardize", "mean", "argmax", "mse_loss", "accuracy", "train_linear", "train_mlp",
+    "predict_mlp", "save_model", "load_model",
 })
 
 
@@ -199,6 +200,61 @@ const train_linear = (X, y, lr = 0.05, epochs = 200) => {
   }
   return { loss: Math.round(loss * 1e8) / 1e8, weights: w, bias: b, epochs: Math.max(1, Math.trunc(epochs)), backend: "js-float64" };
 };
+const __c_gauss = (sc = 0.1) => { const u1 = Math.max(1e-12, __c_rand()), u2 = __c_rand(); return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2) * sc; };
+const zeros = (...a) => { const s = Array.isArray(a[0]) ? a[0] : a; return s.length === 1 ? Array(Math.trunc(s[0])).fill(0) : Array.from({ length: Math.trunc(s[0]) }, () => Array(Math.trunc(s[1])).fill(0)); };
+const ones = (...a) => { const s = Array.isArray(a[0]) ? a[0] : a; return s.length === 1 ? Array(Math.trunc(s[0])).fill(1) : Array.from({ length: Math.trunc(s[0]) }, () => Array(Math.trunc(s[1])).fill(1)); };
+const randn = (s, sc = 0.1) => { const d = Array.isArray(s) ? s : [s]; return d.length === 1 ? Array.from({ length: Math.trunc(d[0]) }, () => __c_gauss(sc)) : Array.from({ length: Math.trunc(d[0]) }, () => Array.from({ length: Math.trunc(d[1]) }, () => __c_gauss(sc))); };
+const transpose = m => m[0].map((_, j) => m.map(row => row[j]));
+const matmul = (a, b) => a.map(row => b[0].map((_, j) => row.reduce((s, v, k) => s + v * b[k][j], 0)));
+const __c_el = (a, b, fn) => typeof b === "number" ? (Array.isArray(a[0]) ? a.map(r => r.map(x => fn(x, b))) : a.map(x => fn(x, b))) : (Array.isArray(a[0]) ? a.map((r, i) => r.map((x, j) => fn(x, Array.isArray(b[0]) ? b[i][j] : b[j]))) : a.map((x, i) => fn(x, b[i])));
+const t_add = (a, b) => __c_el(a, b, (x, y) => x + y);
+const t_sub = (a, b) => __c_el(a, b, (x, y) => x - y);
+const t_mul = (a, b) => __c_el(a, b, (x, y) => x * y);
+const relu = v => Array.isArray(v[0]) ? v.map(r => r.map(x => Math.max(0, x))) : v.map(x => Math.max(0, x));
+const __c_sig1 = x => x >= 0 ? 1 / (1 + Math.exp(-Math.min(x, 60))) : (() => { const z = Math.exp(Math.max(x, -60)); return z / (1 + z); })();
+const sigmoid = v => typeof v === "number" ? __c_sig1(v) : (Array.isArray(v[0]) ? v.map(r => r.map(__c_sig1)) : v.map(__c_sig1));
+const mse_loss = (p, t) => { const a = __c_flat(p), b = __c_flat(t); return assert_finite(a.reduce((s, x, i) => s + (x - b[i]) ** 2, 0) / a.length, "mse_loss"); };
+const accuracy = (p, t) => { const a = __c_flat(p), b = __c_flat(t); let h = 0; for (let i = 0; i < a.length; i++) h += ((b[i] === 0 || b[i] === 1) ? ((a[i] >= 0.5 ? 1 : 0) === b[i]) : (Math.round(a[i]) === Math.round(b[i]))) ? 1 : 0; return a.length ? h / a.length : 0; };
+const set_backend = () => "js-float64";
+const standardize = X => { const r = X.length, c = X[0].length, mu = Array(c).fill(0), sd = Array(c).fill(1); for (let j = 0; j < c; j++) { mu[j] = X.reduce((s, row) => s + row[j], 0) / r; const v = X.reduce((s, row) => s + (row[j] - mu[j]) ** 2, 0) / r; sd[j] = Math.sqrt(v) || 1; } return { data: X.map(row => row.map((x, j) => (x - mu[j]) / sd[j])), mean: mu, std: sd }; };
+const train_mlp = (X, y, hidden = 8, lr = 0.05, epochs = 300) => {
+  const n = X.length, f = X[0].length, h = Math.max(1, Math.trunc(hidden)), o = Array.isArray(y[0]) ? y[0].length : 1, sc = 2 / (n * o);
+  const w1 = Array.from({ length: f }, () => Array.from({ length: h }, () => __c_gauss(Math.sqrt(2 / f)))), b1 = Array(h).fill(0);
+  const w2 = Array.from({ length: h }, () => Array.from({ length: o }, () => __c_gauss(Math.sqrt(2 / h)))), b2 = Array(o).fill(0);
+  let loss = 0;
+  for (let ep = 0; ep < Math.max(1, Math.trunc(epochs)); ep++) {
+    const dw1 = Array.from({ length: f }, () => Array(h).fill(0)), db1 = Array(h).fill(0);
+    const dw2 = Array.from({ length: h }, () => Array(o).fill(0)), db2 = Array(o).fill(0); let sq = 0;
+    for (let i = 0; i < n; i++) {
+      const z1 = b1.map((bj, j) => bj + X[i].reduce((s, xf, ff) => s + xf * w1[ff][j], 0));
+      const h1 = z1.map(z => z > 0 ? z : 0);
+      const d = Array(o).fill(0);
+      for (let k = 0; k < o; k++) {
+        const yv = Array.isArray(y[0]) ? y[i][k] : y[i];
+        const e = (b2[k] + h1.reduce((s, hj, j) => s + hj * w2[j][k], 0)) - yv;
+        sq += e * e; d[k] = e * sc; db2[k] += d[k];
+        for (let j = 0; j < h; j++) dw2[j][k] += d[k] * h1[j];
+      }
+      for (let j = 0; j < h; j++) if (z1[j] > 0) {
+        const dh = d.reduce((s, dk, k) => s + dk * w2[j][k], 0); db1[j] += dh;
+        for (let ff = 0; ff < f; ff++) dw1[ff][j] += dh * X[i][ff];
+      }
+    }
+    loss = sq / (n * o); if (!Number.isFinite(loss)) throw new Error("MLP training diverged.");
+    for (let ff = 0; ff < f; ff++) for (let j = 0; j < h; j++) w1[ff][j] -= lr * dw1[ff][j];
+    for (let j = 0; j < h; j++) b1[j] -= lr * db1[j];
+    for (let j = 0; j < h; j++) for (let k = 0; k < o; k++) w2[j][k] -= lr * dw2[j][k];
+    for (let k = 0; k < o; k++) b2[k] -= lr * db2[k];
+  }
+  return { loss: Math.round(loss * 1e8) / 1e8, w1, b1, w2, b2, hidden: h, epochs: Math.max(1, Math.trunc(epochs)), backend: "js-float64" };
+};
+const predict_mlp = (m, X) => {
+  const single = !Array.isArray(X[0]), rows = single ? [X] : X;
+  const out = rows.map(r => { const h1 = m.b1.map((bj, j) => Math.max(0, bj + r.reduce((s, xf, ff) => s + xf * m.w1[ff][j], 0))); const o = m.b2.map((bk, k) => bk + h1.reduce((s, hj, j) => s + hj * m.w2[j][k], 0)); return o.length === 1 ? o[0] : o; });
+  return single ? out[0] : out;
+};
+const save_model = (m, p) => { write_file(p, JSON.stringify(m)); return String(p); };
+const load_model = p => JSON.parse(read_file(p));
 '''
 
 

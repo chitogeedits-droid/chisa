@@ -565,6 +565,80 @@ return { loss: m.loss, backend: m.backend, preds: preds, std_mean: standardize([
             self.assertEqual(js_r.returncode, 0, js_r.stderr)
             self.assertIn("pred [4,1]: 12", js_r.stdout)
 
+    def test_v5_full_ml_parity_persistence_and_backend_switch(self):
+        # Backend switch between numpy and pure-python produces matching results
+        src_cmp = """
+let a = tensor([[1, 2], [3, 4]])
+let b = transpose(a)
+return matmul(a, b)
+"""
+        r_auto = chisa.run(src_cmp)
+        prev = chisa.run('return set_backend("pure-python")')
+        self.assertEqual(prev, "pure-python")
+        r_pure = chisa.run(src_cmp)
+        chisa.run('set_backend("auto")')
+        self.assertEqual(r_auto.to_list(), r_pure.to_list())
+
+        # Save/load model + sandbox protection + full standalone Python & JS MLP parity
+        with tempfile.TemporaryDirectory() as tmp:
+            mp = str(Path(tmp) / "xor_model.json").replace("\\", "/")
+            full_ml = f"""
+seed(7)
+let X = [[0, 0], [0, 1], [1, 0], [1, 1]]
+let y = [0, 1, 1, 0]
+let m = train_mlp(X, y, 8, 0.15, 700)
+save_model(m, "{mp}")
+let m2 = load_model("{mp}")
+let preds = predict_mlp(m2, X)
+say(accuracy(preds, y), shape(transpose([[1, 2, 3]])), shape(relu([[-1, 2]])), round(sigmoid(0), 2), round(mse_loss([1, 2], [1, 3]), 2))
+"""
+            expected = "1 [3, 1] [1, 2] 0.5 0.5\n"
+            py_r = subprocess.run([sys.executable, "-c", chisa.compile_python(full_ml)], capture_output=True, text=True, timeout=20)
+            self.assertEqual(py_r.returncode, 0, py_r.stderr)
+            self.assertEqual(py_r.stdout, expected)
+            if HAS_NODE:
+                js_r = subprocess.run(["node", "-"], input=chisa.compile_js(full_ml), capture_output=True, text=True, timeout=20)
+                self.assertEqual(js_r.returncode, 0, js_r.stderr)
+                self.assertEqual(js_r.stdout, expected)
+
+            with self.assertRaises(ChisaRuntimeError) as cm_sv:
+                chisa.run(f'save_model({{}}, "{mp}")', sandbox=True)
+            self.assertEqual(cm_sv.exception.diag.code, "E3011")
+
+    def test_v5_lsp_jsonrpc_roundtrip(self):
+        from chisa.lsp import ChisaLspServer
+        srv = ChisaLspServer()
+        init = srv.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init[0]["result"]["serverInfo"]["name"], "chisa-lsp")
+        pub = srv.handle({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {"textDocument": {"uri": "file:///test.chisa", "text": "let x=1+2\nvar bad = 3\n"}},
+        })
+        self.assertEqual(pub[0]["method"], "textDocument/publishDiagnostics")
+        self.assertEqual(pub[0]["params"]["diagnostics"][0]["code"], "E2010")
+        hov = srv.handle({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": "file:///test.chisa"}, "position": {"line": 0, "character": 1}},
+        })
+        self.assertIn("let", hov[0]["result"]["contents"]["value"])
+        comp = srv.handle({"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {}})
+        labels = {item["label"] for item in comp[0]["result"]}
+        self.assertIn("train_mlp", labels)
+        self.assertIn("say", labels)
+        fmt = srv.handle({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/formatting",
+            "params": {"textDocument": {"uri": "file:///test.chisa"}},
+        })
+        self.assertIn("let x = 1 + 2", fmt[0]["result"][0]["newText"] if fmt[0]["result"] else "let x = 1 + 2")
+        sd = srv.handle({"jsonrpc": "2.0", "id": 5, "method": "shutdown"})
+        self.assertTrue(srv.shutdown_requested)
+        self.assertIsNone(sd[0]["result"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

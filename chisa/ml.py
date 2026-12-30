@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 import random
 from typing import Any
 
@@ -11,10 +13,53 @@ try:
 except Exception:  # pragma: no cover - optional accelerator
     _np = None
 
+_PREFERRED_BACKEND = "auto"
+_TORCH_CACHE: Any = False  # False = unchecked, None = unavailable, module = loaded
+
+
+def _get_torch() -> Any:
+    global _TORCH_CACHE
+    if _TORCH_CACHE is False:
+        try:
+            import torch as _t  # type: ignore[import-not-found]
+            _TORCH_CACHE = _t
+        except Exception:
+            _TORCH_CACHE = None
+    return _TORCH_CACHE
+
+
+def _use_numpy() -> bool:
+    if _PREFERRED_BACKEND == "pure-python":
+        return False
+    return _np is not None
+
+
+def _use_torch() -> Any:
+    if _PREFERRED_BACKEND != "torch":
+        return None
+    return _get_torch()
+
+
+def set_backend(name: str) -> str:
+    """Switch active ML backend: 'auto', 'torch', 'numpy', or 'pure-python'."""
+    global _PREFERRED_BACKEND
+    key = str(name).strip().lower()
+    if key not in ("auto", "torch", "numpy", "pure-python"):
+        raise ValueError(f"Invalid ML backend {name!r}. Choose auto, torch, numpy, or pure-python.")
+    if key == "torch" and _get_torch() is None:
+        raise ValueError("PyTorch is not installed. Install with: pip install torch")
+    if key == "numpy" and _np is None:
+        raise ValueError("NumPy is not installed. Install with: pip install numpy")
+    _PREFERRED_BACKEND = key
+    return ml_backend()
+
 
 def ml_backend() -> str:
-    """Return active numeric backend: 'numpy' when available, else 'pure-python'."""
-    return "numpy" if _np is not None else "pure-python"
+    """Return active numeric backend: 'torch-cuda', 'torch-cpu', 'numpy', or 'pure-python'."""
+    t = _use_torch()
+    if t is not None:
+        return "torch-cuda" if t.cuda.is_available() else "torch-cpu"
+    return "numpy" if _use_numpy() else "pure-python"
 
 
 class Tensor:
@@ -145,7 +190,7 @@ def check_shape(val: Any, expected: Any) -> Tensor:
 
 def assert_finite(val: Any, label: str = "value") -> Any:
     if isinstance(val, Tensor):
-        if _np is not None:
+        if _use_numpy():
             if not bool(_np.all(_np.isfinite(_to_np(val)))):
                 raise ValueError(f"Non-finite number detected in {label}.")
             return val
@@ -168,7 +213,7 @@ def transpose(val: Any) -> Tensor:
     t = val if isinstance(val, Tensor) else make_tensor(val)
     if len(t.shape) != 2:
         raise ValueError(f"transpose() expects a 2D tensor, got shape {list(t.shape)}.")
-    if _np is not None:
+    if _use_numpy():
         return _from_np(_to_np(t).T)
     r, c = t.shape
     src = t.data
@@ -189,7 +234,14 @@ def matmul(a_in: Any, b_in: Any) -> Tensor:
     k2, n = b.shape
     if k1 != k2:
         raise ValueError(f"matmul() shape mismatch: ({m}, {k1}) @ ({k2}, {n}).")
-    if _np is not None:
+    t = _use_torch()
+    if t is not None:
+        dev = "cuda" if t.cuda.is_available() else "cpu"
+        ta = t.tensor(a.data, dtype=t.float32, device=dev).reshape(m, k1)
+        tb = t.tensor(b.data, dtype=t.float32, device=dev).reshape(k2, n)
+        tc = (ta @ tb).detach().cpu()
+        return Tensor(tc.reshape(-1).tolist(), (m, n))
+    if _use_numpy():
         return _from_np(_to_np(a) @ _to_np(b))
     ad, bd = a.data, b.data
     out = [0.0] * (m * n)
@@ -248,7 +300,7 @@ def t_mul(a: Any, b: Any) -> Tensor:
 
 def relu(val: Any) -> Tensor:
     t = val if isinstance(val, Tensor) else make_tensor(val)
-    if _np is not None:
+    if _use_numpy():
         return _from_np(_np.maximum(_to_np(t), 0.0))
     return Tensor([x if x > 0.0 else 0.0 for x in t.data], t.shape)
 
@@ -264,7 +316,7 @@ def sigmoid(val: Any) -> Any:
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return _sig(float(val))
     t = val if isinstance(val, Tensor) else make_tensor(val)
-    if _np is not None:
+    if _use_numpy():
         arr = _np.clip(_to_np(t), -60.0, 60.0)
         return _from_np(1.0 / (1.0 + _np.exp(-arr)))
     return Tensor([_sig(x) for x in t.data], t.shape)
@@ -274,7 +326,7 @@ def softmax(val: Any) -> list[float]:
     xs = _as_flat_floats(val, "softmax")
     if not xs:
         return []
-    if _np is not None:
+    if _use_numpy():
         arr = _np.asarray(xs, dtype=_np.float64)
         e = _np.exp(arr - _np.max(arr))
         return (e / _np.sum(e)).tolist()
@@ -289,14 +341,14 @@ def dot(a: Any, b: Any) -> float:
     bd = _as_flat_floats(b, "dot")
     if len(ad) != len(bd):
         raise ValueError(f"dot() length mismatch: {len(ad)} vs {len(bd)}.")
-    if _np is not None:
+    if _use_numpy():
         return float(_np.dot(_np.asarray(ad, dtype=_np.float64), _np.asarray(bd, dtype=_np.float64)))
     return sum(x * y for x, y in zip(ad, bd))
 
 
 def norm(a: Any) -> float:
     ad = _as_flat_floats(a, "norm")
-    if _np is not None:
+    if _use_numpy():
         return float(_np.linalg.norm(_np.asarray(ad, dtype=_np.float64)))
     return math.sqrt(sum(x * x for x in ad))
 
@@ -314,7 +366,7 @@ def cosine_sim(a: Any, b: Any) -> float:
     bd = _as_flat_floats(b, "cosine_sim")
     if len(ad) != len(bd):
         raise ValueError(f"cosine_sim() length mismatch: {len(ad)} vs {len(bd)}.")
-    if _np is not None:
+    if _use_numpy():
         va = _np.asarray(ad, dtype=_np.float64)
         vb = _np.asarray(bd, dtype=_np.float64)
         na = float(_np.linalg.norm(va))
@@ -335,7 +387,7 @@ def standardize(x_in: Any) -> dict[str, Any]:
     r, c = x.shape
     if r == 0:
         return {"data": Tensor([], (0, c)), "mean": [0.0] * c, "std": [1.0] * c}
-    if _np is not None:
+    if _use_numpy():
         arr = _to_np(x)
         mu = _np.mean(arr, axis=0)
         sd = _np.std(arr, axis=0)
@@ -378,7 +430,7 @@ def mse_loss(pred: Any, target: Any) -> float:
         raise ValueError(f"mse_loss() length mismatch: {len(pd)} vs {len(td)}.")
     if not pd:
         return 0.0
-    if _np is not None:
+    if _use_numpy():
         diff = _np.asarray(pd, dtype=_np.float64) - _np.asarray(td, dtype=_np.float64)
         loss = float(_np.mean(diff * diff))
     else:
@@ -423,7 +475,7 @@ def train_linear(x_in: Any, y_in: Any, lr: float = 0.05, epochs: int = 200) -> d
     step = float(lr)
     ep = max(1, int(epochs))
 
-    if _np is not None:
+    if _use_numpy():
         xa = _to_np(x)
         ya = _np.asarray(y.data, dtype=_np.float64).reshape(n_samples, n_out)
         wa = _np.zeros((n_feat, n_out), dtype=_np.float64)
@@ -515,7 +567,7 @@ def train_mlp(
     w2_init = [[rng.gauss(0.0, sc2) for _ in range(n_out)] for _ in range(h)]
     scale = 2.0 / (n_samples * n_out)
 
-    if _np is not None:
+    if _use_numpy():
         xa = _to_np(x)
         ya = _np.asarray(y.data, dtype=_np.float64).reshape(n_samples, n_out)
         w1 = _np.asarray(w1_init, dtype=_np.float64)
@@ -626,7 +678,7 @@ def predict_mlp(model: Any, x_in: Any) -> Any:
     b1 = model["b1"]
     w2 = model["w2"]
     b2 = model["b2"]
-    if _np is not None:
+    if _use_numpy():
         xa = _np.asarray(rows, dtype=_np.float64)
         h1 = _np.maximum(xa @ _np.asarray(w1, dtype=_np.float64) + _np.asarray(b1, dtype=_np.float64), 0.0)
         out = h1 @ _np.asarray(w2, dtype=_np.float64) + _np.asarray(b2, dtype=_np.float64)
@@ -642,3 +694,31 @@ def predict_mlp(model: Any, x_in: Any) -> Any:
         out_r = [b2[o] + sum(h1[j] * w2[j][o] for j in range(h)) for o in range(n_out)]
         preds.append(out_r[0] if n_out == 1 else out_r)
     return preds[0] if single else preds
+
+
+def accuracy(pred: Any, target: Any) -> float:
+    """Compute classification accuracy (binary threshold 0.5 for 0/1 targets, rounded match otherwise)."""
+    pd = _as_flat_floats(pred, "accuracy pred")
+    td = _as_flat_floats(target, "accuracy target")
+    if len(pd) != len(td):
+        raise ValueError(f"accuracy() length mismatch: {len(pd)} vs {len(td)}.")
+    if not pd:
+        return 0.0
+    hits = sum(
+        1 for p, t in zip(pd, td)
+        if ((1 if p >= 0.5 else 0) == (1 if t >= 0.5 else 0) if t in (0.0, 1.0) else round(p) == round(t))
+    )
+    return hits / len(pd)
+
+
+def save_model(model: Any, path: Any) -> str:
+    """Save a trained Chisa model map as portable JSON weights."""
+    fp = Path(str(path))
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(model, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    return str(fp)
+
+
+def load_model(path: Any) -> Any:
+    """Load a portable JSON model map saved by save_model()."""
+    return json.loads(Path(str(path)).read_text(encoding="utf-8"))

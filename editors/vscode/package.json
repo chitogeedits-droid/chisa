@@ -1,0 +1,28 @@
+{
+  "name": "chisa-lang",
+  "displayName": "Chisa Language Support",
+  "description": "Syntax highlighting, bracket folding, and LSP diagnostics for Chisa (.chisa / .csa).",
+  "version": "0.5.0",
+  "publisher": "chitogeedits-droid",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "chisa",
+        "aliases": ["Chisa", "chisa"],
+        "extensions": [".chisa", ".csa"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "chisa",
+        "scopeName": "source.chisa",
+        "path": "./syntaxes/chisa.tmLanguage.json"
+      }
+    ]
+  }
+}
