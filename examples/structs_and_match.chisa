@@ -7,14 +7,7 @@ fn describe_status(code: int) -> str
     case _ => "Status {code}"
   end
 end
-
-let responses = [
-  { route: "/health", code: 200 },
-  { route: "/items", code: 201 },
-  { route: "/missing", code: 404 },
-  { route: "/teapot", code: 418 },
-]
-
+let responses = [{route: "/health", code: 200}, {route: "/items", code: 201}, {route: "/missing", code: 404}, {route: "/teapot", code: 418}]
 for r in responses
   say("{r.route} -> {describe_status(r.code)}")
 end

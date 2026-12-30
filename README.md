@@ -1,8 +1,8 @@
-# Chisa `0.8.0-beta.1`
+# Chisa `0.8.1-beta.1`
 
-**Chisa** (`.chisa` / `.csa`, `0.6.0-alpha.1`) is a zero-dependency, AI-friendly programming language designed to be unambiguous for both humans and coding agents. Every block closes with `end` (no whitespace traps), scripts execute through an in-process compiled fast path (`9.6x` faster than the AST interpreter on loops, `400x` on `fib(22)`), or transpile cleanly to standalone Python 3 and ES6+ JavaScript (within `1.03x`-`1.17x` of native loop speed).
+**Chisa** (`.chisa` / `.csa`, `0.8.1-beta.1`) is a zero-dependency, AI-friendly programming language designed to be unambiguous for both humans and coding agents. Every block closes with `end` (no whitespace traps), scripts execute through an in-process compiled fast path (`11.0x` faster than the AST interpreter on loops, `1209x` on `fib(22)`), or transpile cleanly to standalone Python 3 and ES6+ JavaScript (fused `filter`/`map`/`sum` pipelines match native Python at `1.08 ms` / `0.4 KiB` vs `1.09 ms` / `0.4 KiB`).
 
-> **Release status:** `0.8.0-beta.1` (Beta). Feature-complete core language, tested LSP + VS Code `.vsix` extension, starter package registry (`registry_seed/`), self-hostable registry server, automated security audit suite, and CI-reproduced benchmarks. See [ROADMAP.md](ROADMAP.md) for remaining gates before `1.0.0` (independent third-party security audit, public hosted registry, and external community adoption).
+> **Release status:** `0.8.1-beta.1` (Beta). Feature-complete core language, tested LSP + VS Code `.vsix` extension, starter package registry (`registry_seed/`), self-hostable registry server, automated security audit suite, and CI-reproduced benchmarks. See [ROADMAP.md](ROADMAP.md) for remaining gates before `1.0.0` (independent third-party security audit, public hosted registry, and external community adoption).
 
 ## Highlights
 

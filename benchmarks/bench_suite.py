@@ -80,11 +80,17 @@ def main() -> None:
     ch_fib = "fn fib(n)\n  if n <= 1\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\nreturn fib(22)\n"
     def nat_fib(n: int) -> int:
         return n if n <= 1 else nat_fib(n - 1) + nat_fib(n - 2)
+    results.append(measure("2. fib(22): Chisa AST interp", lambda: chisa.run(ch_fib, engine="interp"), runs=1))
     results.append(measure("2. fib(22): Chisa fast (opt+cached)", lambda: chisa.run(ch_fib, engine="fast"), runs=5))
     results.append(measure("2. fib(22): Native Python", lambda: nat_fib(22), runs=5))
 
     ch_pipe = "return 0..2000 |> filter(fn(x) => x % 2 == 0) |> map(fn(x) => x * 3) |> sum()\n"
-    results.append(measure("3. pipe(2000): Chisa fast", lambda: chisa.run(ch_pipe, engine="fast"), runs=5))
+    ch_pipe_fn = "fn run_p()\n  return 0..2000 |> filter(fn(x) => x % 2 == 0) |> map(fn(x) => x * 3) |> sum()\nend\n"
+    pipe_ns = {"__builtins__": __builtins__}
+    exec(compile(chisa.compile_python(ch_pipe_fn), "<pipe_py>", "exec"), pipe_ns)
+    run_pipe_py = pipe_ns["run_p"]
+    results.append(measure("3. pipe(2000): Chisa fast (incl. parse)", lambda: chisa.run(ch_pipe, engine="fast"), runs=5))
+    results.append(measure("3. pipe(2000): Chisa -> Py (fused fn)", run_pipe_py, runs=10))
     results.append(measure("3. pipe(2000): Native Python", lambda: sum(x * 3 for x in range(2000) if x % 2 == 0), runs=10))
 
     ml_src = "seed(42)\nlet X = randn([200, 16], 0.5)\nlet y = randn([200], 0.5)\nreturn train_linear(X, y, 0.05, 200)\n"

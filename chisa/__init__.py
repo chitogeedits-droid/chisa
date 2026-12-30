@@ -129,6 +129,7 @@ def _run_compiled(
         "_list": list,
         "_dict": dict,
         "_range": range,
+        "_sum": sum,
         "__c_truthy": chisa_is_truthy,
         "__c_fmt": chisa_format,
         "__c_add": lambda a, b: (chisa_format(a) + chisa_format(b)) if (type(a) is str or type(b) is str) else (a + b),

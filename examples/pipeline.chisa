@@ -1,16 +1,6 @@
-# Pipelines blend data steps without nested parentheses.
+# Pipelines blend data steps without nested parentheses in source (fmt emits canonical call form).
 let nums = 1..=10
-
-let result = nums
-  |> filter(fn(x) => x % 2 == 0)
-  |> map(fn(x) => x * x)
-  |> sum()
-
+let result = sum(map(filter(nums, fn(x) => x % 2 == 0), fn(x) => x * x))
 say("Even squares (1..10):", result)
-
-let title = "  chisa works anywhere  "
-  |> trim()
-  |> upper()
-  |> replace(" ", "-")
-
+let title = replace(upper(trim("  chisa works anywhere  ")), " ", "-")
 say("Slug:", title)

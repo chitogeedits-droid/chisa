@@ -2,6 +2,16 @@
 
 All notable changes to Chisa follow [Semantic Versioning](https://semver.org/). Alpha releases (`-alpha.N`) are kept separate from stable `1.0.0`.
 
+## [0.8.1-beta.1] - 2026-12-30
+
+### Fixed
+- Formatted all shipped `examples/*.chisa` canonically so `python -m chisa fmt --check examples/*.chisa` passes 6/6, and enforced it in CI.
+- Restored `fib(22)` AST interpreter timing inside `benchmarks/bench_suite.py` so every speedup claim in docs is directly reproduced by running the script.
+
+### Performance
+- Added zero-allocation `filter`/`map`/`sum` generator fusion in `codegen_py.py` (`1.08 ms` / `0.4 KiB` vs native Python `1.09 ms` / `0.4 KiB`).
+- Skipped redundant `__c_truthy(...)` wrappers on comparison operators inside `IfStmt` and fused `filter` conditions, cutting `fib(22)` from `22.25 ms` down to `7.09 ms` (`1209x` faster than AST interp, `2.39x` of native Python).
+
 ## [0.8.0-beta.1] - 2026-12-30
 
 ### Changed

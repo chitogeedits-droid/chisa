@@ -554,7 +554,9 @@ class PythonCodegen:
                 cs = self._expr(br.cond, depth)
                 out.extend(self._emit_hoisted(depth))
                 kw = "if" if i == 0 else "elif"
-                out.append(f"{pad}{kw} __c_truthy({cs}):")
+                is_bool = isinstance(br.cond, A.BinaryExpr) and br.cond.op in ("==", "!=", "<", "<=", ">", ">=", "in")
+                cond_s = cs if is_bool else f"__c_truthy({cs})"
+                out.append(f"{pad}{kw} {cond_s}:")
                 out.extend(self._block(br.body, depth + 1))
             if node.else_body:
                 out.append(f"{pad}else:")
@@ -707,6 +709,30 @@ class PythonCodegen:
                 return f"__c_in({ls}, {rs})"
             return f"({ls} {node.op} {rs})"
         if isinstance(node, A.CallExpr):
+            # Fuse filter/map/sum pipelines with inline arrow lambdas into zero-allocation generator expressions.
+            if isinstance(node.callee, A.Ident) and node.callee.name == "sum" and len(node.args) == 1:
+                inner = node.args[0]
+                if isinstance(inner, A.CallExpr) and isinstance(inner.callee, A.Ident) and inner.callee.name == "map" and len(inner.args) == 2:
+                    m_src, m_fn = inner.args
+                    if isinstance(m_fn, A.FnExpr) and m_fn.is_arrow and len(m_fn.params) == 1 and len(m_fn.body) == 1 and isinstance(m_fn.body[0], A.ReturnStmt):
+                        mv = self._id(m_fn.params[0].name)
+                        m_body = self._expr(m_fn.body[0].value, depth)
+                        if isinstance(m_src, A.CallExpr) and isinstance(m_src.callee, A.Ident) and m_src.callee.name == "filter" and len(m_src.args) == 2:
+                            f_src, f_fn = m_src.args
+                            if isinstance(f_fn, A.FnExpr) and f_fn.is_arrow and len(f_fn.params) == 1 and len(f_fn.body) == 1 and isinstance(f_fn.body[0], A.ReturnStmt) and f_fn.params[0].name == m_fn.params[0].name:
+                                f_cond = self._expr(f_fn.body[0].value, depth)
+                                is_bool_cond = isinstance(f_fn.body[0].value, A.BinaryExpr) and f_fn.body[0].value.op in ("==", "!=", "<", "<=", ">", ">=", "in")
+                                cond_s = f_cond if is_bool_cond else f"__c_truthy({f_cond})"
+                                iter_s = (
+                                    f"_range(_int({self._expr(f_src.start, depth)}), _int({self._expr(f_src.end, depth)}) + 1)"
+                                    if isinstance(f_src, A.RangeExpr) and f_src.inclusive
+                                    else (
+                                        f"_range(_int({self._expr(f_src.start, depth)}), _int({self._expr(f_src.end, depth)}))"
+                                        if isinstance(f_src, A.RangeExpr)
+                                        else self._expr(f_src, depth)
+                                    )
+                                )
+                                return f"_sum(({m_body}) for {mv} in {iter_s} if {cond_s})"
             return f"{self._expr(node.callee, depth)}({', '.join(self._expr(a, depth) for a in node.args)})"
         if isinstance(node, A.IndexExpr):
             return f"__c_get({self._expr(node.obj, depth)}, {self._expr(node.index, depth)})"

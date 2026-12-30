@@ -1,6 +1,4 @@
 let name: str = "world"
 const LANG = "Chisa"
-
 fn greet(who, lang = LANG) => "Hello, {who}! Welcome to {lang}."
-
 say(greet(name))

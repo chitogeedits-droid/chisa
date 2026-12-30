@@ -35,7 +35,7 @@ jobs:
           python -m chisa lint examples/pipeline.chisa
           python -m chisa lint examples/train_ai.chisa
           python -m chisa lint examples/structs_and_methods.chisa
-          python -c "import pathlib, chisa; s = pathlib.Path('examples/pipeline.chisa').read_text(encoding='utf-8'); a = chisa.format_code(s); assert a == chisa.format_code(a)"
+          python -m chisa fmt --check examples/*.chisa
           python -m chisa run examples/hello.chisa
           python -m chisa build examples/pipeline.chisa --target js | node
           python -m chisa build examples/pipeline.chisa --target python | python
