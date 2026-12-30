@@ -1,10 +1,20 @@
-"""Zero-dependency, slotted Tensor and deterministic ML primitives for Chisa."""
+"""Slotted Tensor and deterministic ML primitives with automatic NumPy acceleration."""
 
 from __future__ import annotations
 
 import math
 import random
 from typing import Any
+
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except Exception:  # pragma: no cover - optional accelerator
+    _np = None
+
+
+def ml_backend() -> str:
+    """Return active numeric backend: 'numpy' when available, else 'pure-python'."""
+    return "numpy" if _np is not None else "pure-python"
 
 
 class Tensor:
@@ -77,6 +87,15 @@ def make_tensor(val: Any) -> Tensor:
     return Tensor([float(x) for x in val], (len(val),))
 
 
+def _to_np(t: Tensor) -> Any:
+    return _np.asarray(t.data, dtype=_np.float64).reshape(t.shape)
+
+
+def _from_np(arr: Any) -> Tensor:
+    a = _np.asarray(arr, dtype=_np.float64)
+    return Tensor(a.ravel().tolist(), tuple(int(d) for d in a.shape))
+
+
 def _parse_shape(args: tuple[Any, ...]) -> tuple[int, ...]:
     if len(args) == 1 and isinstance(args[0], list):
         shp = tuple(int(x) for x in args[0])
@@ -126,6 +145,10 @@ def check_shape(val: Any, expected: Any) -> Tensor:
 
 def assert_finite(val: Any, label: str = "value") -> Any:
     if isinstance(val, Tensor):
+        if _np is not None:
+            if not bool(_np.all(_np.isfinite(_to_np(val)))):
+                raise ValueError(f"Non-finite number detected in {label}.")
+            return val
         for i, x in enumerate(val.data):
             if not math.isfinite(x):
                 raise ValueError(f"Non-finite number ({x}) detected in {label} at index {i}.")
@@ -145,6 +168,8 @@ def transpose(val: Any) -> Tensor:
     t = val if isinstance(val, Tensor) else make_tensor(val)
     if len(t.shape) != 2:
         raise ValueError(f"transpose() expects a 2D tensor, got shape {list(t.shape)}.")
+    if _np is not None:
+        return _from_np(_to_np(t).T)
     r, c = t.shape
     src = t.data
     out = [0.0] * (r * c)
@@ -164,6 +189,8 @@ def matmul(a_in: Any, b_in: Any) -> Tensor:
     k2, n = b.shape
     if k1 != k2:
         raise ValueError(f"matmul() shape mismatch: ({m}, {k1}) @ ({k2}, {n}).")
+    if _np is not None:
+        return _from_np(_to_np(a) @ _to_np(b))
     ad, bd = a.data, b.data
     out = [0.0] * (m * n)
     for i in range(m):
@@ -191,7 +218,6 @@ def _elem_op(a_in: Any, b_in: Any, op: str) -> Tensor:
     a = a_in if isinstance(a_in, Tensor) else make_tensor(a_in)
     b = b_in if isinstance(b_in, Tensor) else make_tensor(b_in)
     if a.shape != b.shape:
-        # Row-bias broadcast: (rows, cols) op (1, cols) or (cols,)
         if len(a.shape) == 2 and (b.shape == (a.shape[1],) or b.shape == (1, a.shape[1])):
             r, c = a.shape
             ad, bd = a.data, b.data
@@ -222,19 +248,25 @@ def t_mul(a: Any, b: Any) -> Tensor:
 
 def relu(val: Any) -> Tensor:
     t = val if isinstance(val, Tensor) else make_tensor(val)
+    if _np is not None:
+        return _from_np(_np.maximum(_to_np(t), 0.0))
     return Tensor([x if x > 0.0 else 0.0 for x in t.data], t.shape)
 
 
-def sigmoid(val: Any) -> Tensor:
+def sigmoid(val: Any) -> Any:
     def _sig(x: float) -> float:
         if x >= 0.0:
             z = math.exp(-min(x, 60.0))
             return 1.0 / (1.0 + z)
         z = math.exp(max(x, -60.0))
         return z / (1.0 + z)
+
     if isinstance(val, (int, float)) and not isinstance(val, bool):
-        return _sig(float(val))  # type: ignore[return-value]
+        return _sig(float(val))
     t = val if isinstance(val, Tensor) else make_tensor(val)
+    if _np is not None:
+        arr = _np.clip(_to_np(t), -60.0, 60.0)
+        return _from_np(1.0 / (1.0 + _np.exp(-arr)))
     return Tensor([_sig(x) for x in t.data], t.shape)
 
 
@@ -242,6 +274,10 @@ def softmax(val: Any) -> list[float]:
     xs = _as_flat_floats(val, "softmax")
     if not xs:
         return []
+    if _np is not None:
+        arr = _np.asarray(xs, dtype=_np.float64)
+        e = _np.exp(arr - _np.max(arr))
+        return (e / _np.sum(e)).tolist()
     m = max(xs)
     exps = [math.exp(x - m) for x in xs]
     tot = sum(exps)
@@ -253,12 +289,24 @@ def dot(a: Any, b: Any) -> float:
     bd = _as_flat_floats(b, "dot")
     if len(ad) != len(bd):
         raise ValueError(f"dot() length mismatch: {len(ad)} vs {len(bd)}.")
+    if _np is not None:
+        return float(_np.dot(_np.asarray(ad, dtype=_np.float64), _np.asarray(bd, dtype=_np.float64)))
     return sum(x * y for x, y in zip(ad, bd))
 
 
 def norm(a: Any) -> float:
     ad = _as_flat_floats(a, "norm")
+    if _np is not None:
+        return float(_np.linalg.norm(_np.asarray(ad, dtype=_np.float64)))
     return math.sqrt(sum(x * x for x in ad))
+
+
+def l2_normalize(a: Any) -> list[float]:
+    ad = _as_flat_floats(a, "l2_normalize")
+    n = norm(ad)
+    if n == 0.0:
+        return [0.0 for _ in ad]
+    return [x / n for x in ad]
 
 
 def cosine_sim(a: Any, b: Any) -> float:
@@ -266,11 +314,41 @@ def cosine_sim(a: Any, b: Any) -> float:
     bd = _as_flat_floats(b, "cosine_sim")
     if len(ad) != len(bd):
         raise ValueError(f"cosine_sim() length mismatch: {len(ad)} vs {len(bd)}.")
+    if _np is not None:
+        va = _np.asarray(ad, dtype=_np.float64)
+        vb = _np.asarray(bd, dtype=_np.float64)
+        na = float(_np.linalg.norm(va))
+        nb = float(_np.linalg.norm(vb))
+        return 0.0 if (na == 0.0 or nb == 0.0) else float(_np.dot(va, vb) / (na * nb))
     na = math.sqrt(sum(x * x for x in ad))
     nb = math.sqrt(sum(y * y for y in bd))
     if na == 0.0 or nb == 0.0:
         return 0.0
     return sum(x * y for x, y in zip(ad, bd)) / (na * nb)
+
+
+def standardize(x_in: Any) -> dict[str, Any]:
+    """Zero-mean unit-variance feature normalization for 2D tensors/lists."""
+    x = x_in if isinstance(x_in, Tensor) else make_tensor(x_in)
+    if len(x.shape) != 2:
+        raise ValueError(f"standardize() expects a 2D tensor, got shape {list(x.shape)}.")
+    r, c = x.shape
+    if r == 0:
+        return {"data": Tensor([], (0, c)), "mean": [0.0] * c, "std": [1.0] * c}
+    if _np is not None:
+        arr = _to_np(x)
+        mu = _np.mean(arr, axis=0)
+        sd = _np.std(arr, axis=0)
+        sd_safe = _np.where(sd == 0.0, 1.0, sd)
+        return {"data": _from_np((arr - mu) / sd_safe), "mean": mu.tolist(), "std": sd_safe.tolist()}
+    means = [sum(x.data[i * c + j] for i in range(r)) / r for j in range(c)]
+    stds = []
+    for j in range(c):
+        var = sum((x.data[i * c + j] - means[j]) ** 2 for i in range(r)) / r
+        s = math.sqrt(var)
+        stds.append(1.0 if s == 0.0 else s)
+    out = [(x.data[i * c + j] - means[j]) / stds[j] for i in range(r) for j in range(c)]
+    return {"data": Tensor(out, (r, c)), "mean": means, "std": stds}
 
 
 def mean(val: Any) -> float:
@@ -300,7 +378,11 @@ def mse_loss(pred: Any, target: Any) -> float:
         raise ValueError(f"mse_loss() length mismatch: {len(pd)} vs {len(td)}.")
     if not pd:
         return 0.0
-    loss = sum((p - t) ** 2 for p, t in zip(pd, td)) / len(pd)
+    if _np is not None:
+        diff = _np.asarray(pd, dtype=_np.float64) - _np.asarray(td, dtype=_np.float64)
+        loss = float(_np.mean(diff * diff))
+    else:
+        loss = sum((p - t) ** 2 for p, t in zip(pd, td)) / len(pd)
     return assert_finite(loss, "mse_loss")
 
 
@@ -319,7 +401,7 @@ def shuffle_items(state: MlState, items: Any) -> list[Any]:
 
 
 def train_linear(x_in: Any, y_in: Any, lr: float = 0.05, epochs: int = 200) -> dict[str, Any]:
-    """Train y = X @ W + b with analytic MSE gradients, strict shape & NaN checks."""
+    """Train y = X @ W + b with analytic MSE gradients (NumPy vectorized when available)."""
     x = x_in if isinstance(x_in, Tensor) else make_tensor(x_in)
     y = y_in if isinstance(y_in, Tensor) else make_tensor(y_in)
     if len(x.shape) != 2:
@@ -338,11 +420,31 @@ def train_linear(x_in: Any, y_in: Any, lr: float = 0.05, epochs: int = 200) -> d
     if n_samples == 0:
         raise ValueError("train_linear() requires at least 1 sample.")
 
+    step = float(lr)
+    ep = max(1, int(epochs))
+
+    if _np is not None:
+        xa = _to_np(x)
+        ya = _np.asarray(y.data, dtype=_np.float64).reshape(n_samples, n_out)
+        wa = _np.zeros((n_feat, n_out), dtype=_np.float64)
+        ba = _np.zeros((1, n_out), dtype=_np.float64)
+        scale = 2.0 / (n_samples * n_out)
+        loss = 0.0
+        for _ in range(ep):
+            err = (xa @ wa + ba) - ya
+            loss = float(_np.mean(err * err))
+            if not math.isfinite(loss):
+                raise ValueError(f"Training diverged (non-finite loss: {loss}). Lower learning rate.")
+            g = err * scale
+            wa -= step * (xa.T @ g)
+            ba -= step * _np.sum(g, axis=0, keepdims=True)
+        w_out = wa[:, 0].tolist() if n_out == 1 else wa.tolist()
+        b_out: Any = float(ba[0, 0]) if n_out == 1 else ba[0].tolist()
+        return {"loss": round(loss, 8), "weights": w_out, "bias": b_out, "epochs": ep, "backend": "numpy"}
+
     w = [0.0] * (n_feat * n_out)
     b = [0.0] * n_out
     xd, yd = x.data, y.data
-    step = float(lr)
-    ep = max(1, int(epochs))
     scale = 2.0 / (n_samples * n_out)
     loss = 0.0
 
@@ -372,10 +474,171 @@ def train_linear(x_in: Any, y_in: Any, lr: float = 0.05, epochs: int = 200) -> d
             b[idx] -= step * db[idx]
 
     w_out = [w[f] for f in range(n_feat)] if n_out == 1 else [w[f * n_out : (f + 1) * n_out] for f in range(n_feat)]
-    b_out: Any = b[0] if n_out == 1 else b
+    b_out = b[0] if n_out == 1 else b
+    return {"loss": round(loss, 8), "weights": w_out, "bias": b_out, "epochs": ep, "backend": "pure-python"}
+
+
+def train_mlp(
+    state: MlState,
+    x_in: Any,
+    y_in: Any,
+    hidden: int = 8,
+    lr: float = 0.05,
+    epochs: int = 300,
+) -> dict[str, Any]:
+    """Deterministic 2-layer MLP (ReLU hidden + linear output) trained with analytic backprop."""
+    x = x_in if isinstance(x_in, Tensor) else make_tensor(x_in)
+    y = y_in if isinstance(y_in, Tensor) else make_tensor(y_in)
+    if len(x.shape) != 2:
+        raise ValueError(f"train_mlp() expects 2D X tensor (N, F), got {list(x.shape)}.")
+    n_samples, n_feat = x.shape
+    if n_samples == 0:
+        raise ValueError("train_mlp() requires at least 1 sample.")
+    if len(y.shape) == 1:
+        if y.shape[0] != n_samples:
+            raise ValueError(f"train_mlp() sample mismatch: X has {n_samples}, y has {y.shape[0]}.")
+        n_out = 1
+    elif len(y.shape) == 2:
+        if y.shape[0] != n_samples:
+            raise ValueError(f"train_mlp() sample mismatch: X has {n_samples}, y has {y.shape[0]}.")
+        n_out = y.shape[1]
+    else:
+        raise ValueError("train_mlp() expects 1D or 2D y tensor.")
+
+    h = max(1, int(hidden))
+    step = float(lr)
+    ep = max(1, int(epochs))
+    rng = state.rng
+    sc1 = math.sqrt(2.0 / max(1, n_feat))
+    sc2 = math.sqrt(2.0 / max(1, h))
+    w1_init = [[rng.gauss(0.0, sc1) for _ in range(h)] for _ in range(n_feat)]
+    w2_init = [[rng.gauss(0.0, sc2) for _ in range(n_out)] for _ in range(h)]
+    scale = 2.0 / (n_samples * n_out)
+
+    if _np is not None:
+        xa = _to_np(x)
+        ya = _np.asarray(y.data, dtype=_np.float64).reshape(n_samples, n_out)
+        w1 = _np.asarray(w1_init, dtype=_np.float64)
+        b1 = _np.zeros((1, h), dtype=_np.float64)
+        w2 = _np.asarray(w2_init, dtype=_np.float64)
+        b2 = _np.zeros((1, n_out), dtype=_np.float64)
+        loss = 0.0
+        for _ in range(ep):
+            z1 = xa @ w1 + b1
+            h1 = _np.maximum(z1, 0.0)
+            out = h1 @ w2 + b2
+            err = out - ya
+            loss = float(_np.mean(err * err))
+            if not math.isfinite(loss):
+                raise ValueError(f"MLP training diverged (non-finite loss: {loss}). Lower learning rate.")
+            do = err * scale
+            dw2 = h1.T @ do
+            db2 = _np.sum(do, axis=0, keepdims=True)
+            dh = (do @ w2.T) * (z1 > 0.0)
+            dw1 = xa.T @ dh
+            db1 = _np.sum(dh, axis=0, keepdims=True)
+            w2 -= step * dw2
+            b2 -= step * db2
+            w1 -= step * dw1
+            b1 -= step * db1
+        return {
+            "loss": round(loss, 8),
+            "w1": w1.tolist(),
+            "b1": b1[0].tolist(),
+            "w2": w2.tolist(),
+            "b2": b2[0].tolist(),
+            "hidden": h,
+            "epochs": ep,
+            "backend": "numpy",
+        }
+
+    # Pure-Python deterministic fallback
+    w1 = [v for row in w1_init for v in row]
+    b1 = [0.0] * h
+    w2 = [v for row in w2_init for v in row]
+    b2 = [0.0] * n_out
+    xd, yd = x.data, y.data
+    loss = 0.0
+    for _ in range(ep):
+        dw1 = [0.0] * (n_feat * h)
+        db1 = [0.0] * h
+        dw2 = [0.0] * (h * n_out)
+        db2 = [0.0] * n_out
+        sq_err = 0.0
+        for i in range(n_samples):
+            xb = i * n_feat
+            yb = i * n_out
+            z1 = [b1[j] + sum(xd[xb + f] * w1[f * h + j] for f in range(n_feat)) for j in range(h)]
+            h1 = [z if z > 0.0 else 0.0 for z in z1]
+            do = [0.0] * n_out
+            for o in range(n_out):
+                pred = b2[o] + sum(h1[j] * w2[j * n_out + o] for j in range(h))
+                err = pred - yd[yb + o]
+                sq_err += err * err
+                g = err * scale
+                do[o] = g
+                db2[o] += g
+                for j in range(h):
+                    dw2[j * n_out + o] += g * h1[j]
+            for j in range(h):
+                if z1[j] > 0.0:
+                    dh = sum(do[o] * w2[j * n_out + o] for o in range(n_out))
+                    db1[j] += dh
+                    for f in range(n_feat):
+                        dw1[f * h + j] += dh * xd[xb + f]
+        loss = sq_err / (n_samples * n_out)
+        if not math.isfinite(loss):
+            raise ValueError(f"MLP training diverged (non-finite loss: {loss}). Lower learning rate.")
+        for idx in range(len(w1)):
+            w1[idx] -= step * dw1[idx]
+        for idx in range(h):
+            b1[idx] -= step * db1[idx]
+        for idx in range(len(w2)):
+            w2[idx] -= step * dw2[idx]
+        for idx in range(n_out):
+            b2[idx] -= step * db2[idx]
     return {
         "loss": round(loss, 8),
-        "weights": w_out,
-        "bias": b_out,
+        "w1": [w1[f * h : (f + 1) * h] for f in range(n_feat)],
+        "b1": b1,
+        "w2": [w2[j * n_out : (j + 1) * n_out] for j in range(h)],
+        "b2": b2,
+        "hidden": h,
         "epochs": ep,
+        "backend": "pure-python",
     }
+
+
+def predict_mlp(model: Any, x_in: Any) -> Any:
+    """Run forward inference on a model dict returned by train_mlp()."""
+    if not isinstance(model, dict) or not all(k in model for k in ("w1", "b1", "w2", "b2")):
+        raise ValueError("predict_mlp() expects a model map from train_mlp().")
+    x = x_in if isinstance(x_in, Tensor) else make_tensor(x_in)
+    single = len(x.shape) == 1
+    if single:
+        rows = [x.data]
+    elif len(x.shape) == 2:
+        rows = x.to_list()
+    else:
+        raise ValueError("predict_mlp() expects a 1D sample or 2D batch.")
+
+    w1 = model["w1"]
+    b1 = model["b1"]
+    w2 = model["w2"]
+    b2 = model["b2"]
+    if _np is not None:
+        xa = _np.asarray(rows, dtype=_np.float64)
+        h1 = _np.maximum(xa @ _np.asarray(w1, dtype=_np.float64) + _np.asarray(b1, dtype=_np.float64), 0.0)
+        out = h1 @ _np.asarray(w2, dtype=_np.float64) + _np.asarray(b2, dtype=_np.float64)
+        if single:
+            return float(out[0, 0]) if out.shape[1] == 1 else out[0].tolist()
+        return out[:, 0].tolist() if out.shape[1] == 1 else out.tolist()
+
+    h = len(b1)
+    n_out = len(b2)
+    preds: list[Any] = []
+    for row in rows:
+        h1 = [max(0.0, b1[j] + sum(row[f] * w1[f][j] for f in range(len(row)))) for j in range(h)]
+        out_r = [b2[o] + sum(h1[j] * w2[j][o] for j in range(h)) for o in range(n_out)]
+        preds.append(out_r[0] if n_out == 1 else out_r)
+    return preds[0] if single else preds

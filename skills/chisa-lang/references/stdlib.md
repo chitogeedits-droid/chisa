@@ -1,4 +1,4 @@
-# Chisa Standard Library & ML Reference (v0.3.0)
+# Chisa Standard Library & ML Reference (v0.4.0)
 
 Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spec --json` for the live generated copy.
 
@@ -17,6 +17,8 @@ Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spe
 | `exists` | `exists(path) -> bool` | `(1, 1)` | **blocked** |
 | `now` | `now() -> float` | `(0, 0)` | allowed |
 | `sleep` | `sleep(seconds) -> null` | `(1, 1)` | **blocked** |
+| `iso_time` | `iso_time(epoch = null) -> str` | `(0, 1)` | allowed |
+| `http_get` | `http_get(url, timeout = 15) -> str` | `(1, 2)` | **blocked** |
 
 ## Types & Conversions
 
@@ -62,8 +64,11 @@ Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spe
 | `replace` | `replace(str, old, new) -> str` | `(3, 3)` |
 | `starts_with` | `starts_with(str, prefix) -> bool` | `(2, 2)` |
 | `ends_with` | `ends_with(str, suffix) -> bool` | `(2, 2)` |
+| `regex_match` | `regex_match(pattern, text) -> bool` | `(2, 2)` |
+| `regex_find` | `regex_find(pattern, text) -> list` | `(2, 2)` |
+| `regex_replace` | `regex_replace(pattern, repl, text) -> str` | `(3, 3)` |
 
-## Math
+## Math & Utilities
 
 | Function | Signature | Arity (min, max) |
 |---|---|---|
@@ -75,11 +80,19 @@ Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spe
 | `ceil` | `ceil(num) -> int` | `(1, 1)` |
 | `round` | `round(num, digits = 0) -> num` | `(1, 2)` |
 | `sqrt` | `sqrt(num) -> float` | `(1, 1)` |
+| `clamp` | `clamp(x, lo, hi) -> num` | `(3, 3)` |
+| `enumerate` | `enumerate(list) -> list` | `(1, 1)` |
+| `zip` | `zip(a, b) -> list` | `(2, 2)` |
+| `unique` | `unique(list) -> list` | `(1, 1)` |
+| `flatten` | `flatten(list) -> list` | `(1, 1)` |
+| `get` | `get(map, key, default = null) -> any` | `(2, 3)` |
+| `merge` | `merge(map_a, map_b) -> map` | `(2, 2)` |
 
-## Deterministic AI / ML & Tensor Primitives (Zero Dependencies)
+## Deterministic AI / ML & Tensor Primitives (NumPy-Accelerated + Zero-Dep Fallback)
 
 | Function | Signature | Arity (min, max) | Notes |
 |---|---|---|---|
+| `ml_backend` | `ml_backend() -> str` | `(0, 0)` | Returns `"numpy"` or `"pure-python"`. |
 | `seed` | `seed(n) -> null` | `(1, 1)` | Resets per-runtime PRNG (`default: 42`). |
 | `shuffle` | `shuffle(list) -> list` | `(1, 1)` | Returns shuffled copy using PRNG. |
 | `batch` | `batch(list, size) -> list` | `(2, 2)` | Splits list into chunks of `size > 0`. |
@@ -100,13 +113,17 @@ Exact signatures and arities enforced by `chisa check` (`E4007`). Run `chisa spe
 | `softmax` | `softmax(tensor \| list) -> list` | `(1, 1)` | Max-shifted numerically stable softmax. |
 | `dot` | `dot(a, b) -> float` | `(2, 2)` | Flat vector dot product (length checked). |
 | `norm` | `norm(a) -> float` | `(1, 1)` | Euclidean L2 norm. |
+| `l2_normalize` | `l2_normalize(a) -> list` | `(1, 1)` | Unit-length vector normalization. |
 | `cosine_sim` | `cosine_sim(a, b) -> float` | `(2, 2)` | Cosine similarity (`0.0` for zero vectors). |
+| `standardize` | `standardize(tensor2d) -> map` | `(1, 1)` | Zero-mean unit-variance scaling (`{data, mean, std}`). |
 | `mean` | `mean(tensor \| list) -> float` | `(1, 1)` | Arithmetic mean. |
 | `argmax` | `argmax(tensor \| list) -> int` | `(1, 1)` | Index of maximum element. |
 | `mse_loss` | `mse_loss(pred, target) -> float` | `(2, 2)` | Finite-checked mean squared error. |
-| `train_linear` | `train_linear(X, y, lr = 0.05, epochs = 200) -> map` | `(2, 4)` | Analytic MSE gradient descent; returns `{loss, weights, bias, epochs}`. |
+| `train_linear` | `train_linear(X, y, lr = 0.05, epochs = 200) -> map` | `(2, 4)` | Analytic MSE gradient descent; returns `{loss, weights, bias, epochs, backend}`. |
+| `train_mlp` | `train_mlp(X, y, hidden = 8, lr = 0.05, epochs = 300) -> map` | `(2, 5)` | Deterministic 2-layer ReLU MLP with analytic backprop. |
+| `predict_mlp` | `predict_mlp(model, x) -> float \| list` | `(2, 2)` | Forward inference on a model map from `train_mlp`. |
 
 ## Sandbox Blocked Functions
 
 In `--safe` / `sandbox=True` mode, calling any of these raises `E3011`:
-`env`, `exists`, `exit`, `input`, `read_file`, `sleep`, `write_file`.
+`env`, `exists`, `exit`, `http_get`, `input`, `read_file`, `sleep`, `write_file`.

@@ -7,7 +7,7 @@ from typing import Any
 from .stdlib import BUILTIN_ARITY, BUILTIN_SIGNATURES, SANDBOX_BLOCKED
 from .tokens import KEYWORDS, TYPE_NAMES
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 def get_spec() -> dict[str, Any]:
@@ -59,6 +59,8 @@ def get_spec() -> dict[str, Any]:
         },
         "memoryModel": {
             "nativeCompiledFastPath": True,
+            "nativeNumpyMlAcceleration": True,
+            "standaloneUseBundling": True,
             "slottedTokensAndAst": True,
             "slottedFloatTensors": True,
             "lazyScopeConsts": True,
@@ -71,7 +73,8 @@ def get_spec() -> dict[str, Any]:
             "E3002": "Undefined variable (with typo suggestion)",
             "E3003": "Reassignment to const",
             "E3004": "Type annotation mismatch",
-            "E3011": "Host I/O blocked in sandbox mode",
+            "E3006": "Division or modulo by zero",
+            "E3011": "Host I/O or network blocked in sandbox mode",
             "E3097": "Call stack depth limit exceeded",
             "E3098": "Collection length limit exceeded",
             "E3099": "Execution step limit exceeded",
@@ -81,9 +84,11 @@ def get_spec() -> dict[str, Any]:
             "E4005": "return outside function",
             "E4006": "break/continue outside loop",
             "E4007": "Wrong argument count (arity check)",
+            "E4008": "Static type mismatch against annotation",
             "W4001": "Unknown type annotation",
             "W4002": "Potentially undefined identifier (with typo suggestion)",
             "W4003": "Unreachable code after return/break/continue/throw",
+            "W4004": "Typed function may exit without returning a value",
         },
         "minimalGrammar": [
             "program := stmt*",

@@ -433,6 +433,138 @@ return { c: c, sum_p: sum(probs), top: argmax(probs), sim: cosine_sim([1, 0], [1
         self.assertIn("pred [4,1]: 12", joined)
         self.assertIn("top match index: 0", joined)
 
+    def test_v4_nested_const_type_guards_and_line_map(self):
+        # Nested const inside a function must STILL raise E3003 on default fast engine.
+        with self.assertRaises(ChisaRuntimeError) as cm_c:
+            chisa.run("fn f()\n  const X = 1\n  X = 2\nend\nf()\n")
+        self.assertEqual(cm_c.exception.diag.code, "E3003")
+
+        # Nested typed parameter mismatch must STILL raise E3004 on default fast engine.
+        with self.assertRaises(ChisaRuntimeError) as cm_t:
+            chisa.run('fn g(n: int) => n + 1\ng("oops")\n')
+        self.assertEqual(cm_t.exception.diag.code, "E3004")
+
+        # Fast-path line number accuracy on NameError and ZeroDivisionError.
+        with self.assertRaises(ChisaRuntimeError) as cm_nm:
+            chisa.run("let alpha = 1\nlet beta = 2\nsay(alhpa)\n")
+        self.assertEqual(cm_nm.exception.diag.code, "E3002")
+        self.assertEqual(cm_nm.exception.diag.line, 3)
+        self.assertEqual(cm_nm.exception.diag.suggestion, "alpha")
+
+        with self.assertRaises(ChisaRuntimeError) as cm_div:
+            chisa.run("let a = 1\nlet b = 2\nlet c = a / 0\n")
+        self.assertEqual(cm_div.exception.diag.code, "E3006")
+        self.assertEqual(cm_div.exception.diag.line, 3)
+
+    def test_v4_static_type_checking_and_return_path(self):
+        bad = '''
+let n: int = "wrong"
+fn add(a: int, b: int) -> int
+  return "nope"
+end
+add(1, "bad")
+fn maybe(flag) -> int
+  if flag
+    return 1
+  end
+end
+'''
+        diags = chisa.check(bad)
+        codes = [d.code for d in diags]
+        self.assertGreaterEqual(codes.count("E4008"), 3, f"Expected >=3 E4008 in {diags}")
+        self.assertIn("W4004", codes, f"Expected W4004 in {diags}")
+
+    def test_v4_standalone_use_bundling_python_and_js(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            (tp / "util.chisa").write_text("let _secret = 10\nfn boost(x) => x + _secret\n", encoding="utf-8")
+            main_p = tp / "app.chisa"
+            main_p.write_text('use "./util" as u\nuse "./util"\nsay(u.boost(5), boost(7))\n', encoding="utf-8")
+            src = main_p.read_text(encoding="utf-8")
+
+            py_out = chisa.compile_python(src, file=str(main_p))
+            py_r = subprocess.run([sys.executable, "-c", py_out], capture_output=True, text=True, timeout=15)
+            self.assertEqual(py_r.returncode, 0, py_r.stderr)
+            self.assertEqual(py_r.stdout, "15 17\n")
+
+            if HAS_NODE:
+                js_out = chisa.compile_js(src, file=str(main_p))
+                js_r = subprocess.run(["node", "-"], input=js_out, capture_output=True, text=True, timeout=15)
+                self.assertEqual(js_r.returncode, 0, js_r.stderr)
+                self.assertEqual(js_r.stdout, "15 17\n")
+
+    def test_v4_core_stdlib_parity_and_sandbox_http(self):
+        src = '''
+say(iso_time(0))
+say(regex_match("[0-9]+", "abc123"))
+say(regex_find("[a-z]+", "a1 bb2 ccc"))
+say(regex_replace("[0-9]+", "#", "id=42 v=7"))
+say(clamp(15, 0, 10), clamp(-3, 0, 10))
+say(enumerate(["a", "b"]))
+say(zip([1, 2], ["x", "y"]))
+say(unique([1, 2, 1, 3, 2]))
+say(flatten([[1, 2], 3, [4]]))
+say(get({a: 1}, "b", 99), merge({a: 1}, {b: 2}))
+'''
+        expected = (
+            "1970-01-01T00:00:00Z\n"
+            "true\n"
+            '["a", "bb", "ccc"]\n'
+            "id=# v=#\n"
+            "10 0\n"
+            '[[0, "a"], [1, "b"]]\n'
+            '[[1, "x"], [2, "y"]]\n'
+            "[1, 2, 3]\n"
+            "[1, 2, 3, 4]\n"
+            '99 {"a": 1, "b": 2}\n'
+        )
+        # Re-use full parity helper (fast, interp, Python, JS)
+        fast_c, interp_c = [], []
+        chisa.run(src, write_fn=fast_c.append, engine="fast")
+        chisa.run(src, write_fn=interp_c.append, engine="interp")
+        self.assertEqual("".join(fast_c), expected)
+        self.assertEqual("".join(interp_c), expected)
+        py_r = subprocess.run([sys.executable, "-c", chisa.compile_python(src)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(py_r.returncode, 0, py_r.stderr)
+        self.assertEqual(py_r.stdout, expected)
+        if HAS_NODE:
+            js_r = subprocess.run(["node", "-"], input=chisa.compile_js(src), capture_output=True, text=True, timeout=15)
+            self.assertEqual(js_r.returncode, 0, js_r.stderr)
+            self.assertEqual(js_r.stdout, expected)
+
+        with self.assertRaises(ChisaRuntimeError) as cm_http:
+            chisa.run('http_get("https://example.com")', sandbox=True)
+        self.assertEqual(cm_http.exception.diag.code, "E3011")
+
+    def test_v4_mlp_training_standardize_and_standalone_ml_targets(self):
+        # Train a nonlinear XOR MLP deterministically
+        xor_src = """
+seed(7)
+let X = tensor([[0, 0], [0, 1], [1, 0], [1, 1]])
+let y = tensor([0, 1, 1, 0])
+let m = train_mlp(X, y, 8, 0.15, 600)
+let preds = predict_mlp(m, X)
+return { loss: m.loss, backend: m.backend, preds: preds, std_mean: standardize([[1, 10], [3, 20]]).mean }
+"""
+        res = chisa.run(xor_src)
+        self.assertLess(res["loss"], 0.05, f"XOR MLP failed to converge: {res}")
+        self.assertLess(res["preds"][0], 0.35)
+        self.assertGreater(res["preds"][1], 0.65)
+        self.assertGreater(res["preds"][2], 0.65)
+        self.assertLess(res["preds"][3], 0.35)
+        self.assertEqual(res["std_mean"], [2.0, 15.0])
+        self.assertIn(res["backend"], ("numpy", "pure-python"))
+
+        # Standalone build of examples/train_ai.chisa for Python AND Node.js
+        ai_src = (ROOT / "examples" / "train_ai.chisa").read_text(encoding="utf-8")
+        py_r = subprocess.run([sys.executable, "-c", chisa.compile_python(ai_src)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(py_r.returncode, 0, py_r.stderr)
+        self.assertIn("pred [4,1]: 12", py_r.stdout)
+        if HAS_NODE:
+            js_r = subprocess.run(["node", "-"], input=chisa.compile_js(ai_src), capture_output=True, text=True, timeout=15)
+            self.assertEqual(js_r.returncode, 0, js_r.stderr)
+            self.assertIn("pred [4,1]: 12", js_r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

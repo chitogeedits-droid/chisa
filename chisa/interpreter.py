@@ -7,41 +7,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import ast_nodes as A
+from .bundler import has_nested_fn as _has_nested_fn
 from .errors import ChisaRuntimeError, ChisaThrownValue
 from .parser import parse_source
 from .stdlib import SANDBOX_BLOCKED, build_builtins, chisa_format, chisa_is_truthy, matches_type_ann
-
-
-def _has_nested_fn(stmts: list[A.Node]) -> bool:
-    """Return True if any function/lambda literal can capture loop bindings."""
-    stack = list(stmts)
-    while stack:
-        n = stack.pop()
-        if isinstance(n, (A.FnDecl, A.FnExpr)):
-            return True
-        if isinstance(n, A.IfStmt):
-            for br in n.branches:
-                stack.extend(br.body)
-            stack.extend(n.else_body)
-        elif isinstance(n, (A.ForStmt, A.WhileStmt)):
-            stack.extend(n.body)
-        elif isinstance(n, A.TryStmt):
-            stack.extend(n.body)
-            stack.extend(n.catch_body)
-        elif isinstance(n, A.MatchExpr):
-            for c in n.cases:
-                stack.extend(c.body)
-        elif isinstance(n, A.LetStmt) and n.value is not None:
-            stack.append(n.value)
-        elif isinstance(n, A.AssignStmt) and n.value is not None:
-            stack.append(n.value)
-        elif isinstance(n, A.ExprStmt) and n.expr is not None:
-            stack.append(n.expr)
-        elif isinstance(n, A.CallExpr):
-            if n.callee is not None:
-                stack.append(n.callee)
-            stack.extend(n.args)
-    return False
 
 
 class _BreakSignal(Exception):

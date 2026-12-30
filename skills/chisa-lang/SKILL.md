@@ -5,7 +5,7 @@ description: Write, check, format, run, transpile, embed, and train deterministi
 
 # Chisa Language Skill (`chisa-lang`)
 
-Chisa (`.chisa` / `.csa`, v0.3.0) is a zero-dependency programming language built to be unambiguous for both humans and AI agents. Every block ends with `end` (no indentation traps), scripts run natively via CPython compilation (`--engine fast`, default), and programs transpile cleanly to standalone Python 3 or ES6+ JavaScript.
+Chisa (`.chisa` / `.csa`, v0.4.0) is a zero-dependency programming language built to be unambiguous for both humans and AI agents. Every block ends with `end` (no indentation traps), scripts run natively via CPython compilation (`--engine fast`, default), `use` modules bundle automatically into standalone Python 3 or ES6+ JavaScript, and ML primitives auto-accelerate with NumPy when installed.
 
 Repository: `https://github.com/chitogeedits-droid/chisa`
 
@@ -137,7 +137,7 @@ end
 
 ### Deterministic AI / ML Training and Inference
 
-Chisa includes zero-dependency slotted float tensors and numeric guards. Call `seed(n)` before randomized steps, assert tensor shapes with `check_shape`, and guard outputs with `assert_finite`.
+Chisa includes slotted float tensors with automatic NumPy acceleration (`ml_backend()` returns `"numpy"` or `"pure-python"` fallback) and numeric guards. Call `seed(n)` before randomized steps, assert tensor shapes with `check_shape`, and guard outputs with `assert_finite`. Use `train_linear` for linear regression or `train_mlp` / `predict_mlp` for nonlinear 2-layer neural networks.
 
 ```chisa
 seed(42)
@@ -196,7 +196,7 @@ Other Python helpers: `chisa.check(src)`, `chisa.format_code(src)`, `chisa.compi
 | `chisa build file.chisa --target python` | Standalone Python 3 deployment | Emits self-contained `.py` with zero Chisa dependency. |
 | `chisa build file.chisa --target js` | Node, Bun, Deno, browser, edge | Emits ES6+ `.js`. File/env/args APIs work under Node and stay unavailable in browsers. |
 
-Note: `use "./module"` imports work in `chisa run` (via interpreter fallback); standalone bundling for `--target python` and `--target js` is not yet supported.
+Note: `use "./module"` imports work in `chisa run` AND automatically bundle into standalone `--target python` and `--target js` builds with cycle detection (`E3009`). `http_get` is available in Python/interpreter runtimes and blocked in `--safe` mode (`E3011`).
 
 ## Diagnostic Codes and Fixes
 
@@ -217,9 +217,11 @@ Note: `use "./module"` imports work in `chisa run` (via interpreter fallback); s
 | `E4005` | `return` outside function | Move inside `fn ... end`. |
 | `E4006` | `break` / `continue` outside loop | Move inside `for` / `while`. |
 | `E4007` | Wrong argument count (arity error) | Match signature printed in `hint` or check `references/stdlib.md`. |
+| `E4008` | Static type mismatch against annotation | Match the annotated variable, parameter, or return type. |
 | `W4001` | Unknown type annotation | Use one of the 11 valid types listed above. |
 | `W4002` | Potentially undefined identifier | Fix typo / cross-language name or declare with `let`. |
 | `W4003` | Unreachable code after `return`/`break`/`continue`/`throw` | Remove dead statements. |
+| `W4004` | Typed function may exit without returning a value | Add `return` on every branch. |
 
 ## Reference
 

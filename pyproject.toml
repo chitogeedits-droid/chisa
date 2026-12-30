@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chisa-lang"
-version = "0.3.0"
+version = "0.4.0"
 description = "A small, unambiguous programming language designed for humans and AI that runs directly or compiles to standalone Python and JavaScript."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,6 +22,9 @@ classifiers = [
   "Topic :: Software Development :: Compilers",
   "Topic :: Software Development :: Interpreters",
 ]
+
+[project.optional-dependencies]
+ml = ["numpy>=1.24"]
 
 [project.scripts]
 chisa = "chisa.cli:main"

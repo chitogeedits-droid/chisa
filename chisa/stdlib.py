@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any, Callable
+import urllib.request
 
 from . import ml as _ml
 
@@ -164,7 +167,20 @@ BUILTIN_SIGNATURES: dict[str, str] = {
     "sqrt": "sqrt(num) -> float",
     "now": "now() -> float",
     "sleep": "sleep(seconds) -> null",
-    # Deterministic AI / ML / Tensor primitives (zero dependencies)
+    "iso_time": "iso_time(epoch = null) -> str",
+    "regex_match": "regex_match(pattern, text) -> bool",
+    "regex_find": "regex_find(pattern, text) -> list",
+    "regex_replace": "regex_replace(pattern, repl, text) -> str",
+    "clamp": "clamp(x, lo, hi) -> num",
+    "enumerate": "enumerate(list) -> list",
+    "zip": "zip(a, b) -> list",
+    "unique": "unique(list) -> list",
+    "flatten": "flatten(list) -> list",
+    "get": "get(map, key, default = null) -> any",
+    "merge": "merge(map_a, map_b) -> map",
+    "http_get": "http_get(url, timeout = 15) -> str",
+    # Deterministic AI / ML / Tensor primitives (NumPy accelerated when installed, zero-dep fallback)
+    "ml_backend": "ml_backend() -> str",
     "seed": "seed(n) -> null",
     "shuffle": "shuffle(list) -> list",
     "batch": "batch(list, size) -> list",
@@ -185,11 +201,15 @@ BUILTIN_SIGNATURES: dict[str, str] = {
     "softmax": "softmax(tensor | list) -> list",
     "dot": "dot(a, b) -> float",
     "norm": "norm(a) -> float",
+    "l2_normalize": "l2_normalize(a) -> list",
     "cosine_sim": "cosine_sim(a, b) -> float",
+    "standardize": "standardize(tensor2d) -> map",
     "mean": "mean(tensor | list) -> float",
     "argmax": "argmax(tensor | list) -> int",
     "mse_loss": "mse_loss(pred, target) -> float",
     "train_linear": "train_linear(X, y, lr = 0.05, epochs = 200) -> map",
+    "train_mlp": "train_mlp(X, y, hidden = 8, lr = 0.05, epochs = 300) -> map",
+    "predict_mlp": "predict_mlp(model, x) -> float | list",
 }
 
 BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
@@ -242,6 +262,19 @@ BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
     "sqrt": (1, 1),
     "now": (0, 0),
     "sleep": (1, 1),
+    "iso_time": (0, 1),
+    "regex_match": (2, 2),
+    "regex_find": (2, 2),
+    "regex_replace": (3, 3),
+    "clamp": (3, 3),
+    "enumerate": (1, 1),
+    "zip": (2, 2),
+    "unique": (1, 1),
+    "flatten": (1, 1),
+    "get": (2, 3),
+    "merge": (2, 2),
+    "http_get": (1, 2),
+    "ml_backend": (0, 0),
     "seed": (1, 1),
     "shuffle": (1, 1),
     "batch": (2, 2),
@@ -262,11 +295,15 @@ BUILTIN_ARITY: dict[str, tuple[int, int | None]] = {
     "softmax": (1, 1),
     "dot": (2, 2),
     "norm": (1, 1),
+    "l2_normalize": (1, 1),
     "cosine_sim": (2, 2),
+    "standardize": (1, 1),
     "mean": (1, 1),
     "argmax": (1, 1),
     "mse_loss": (2, 2),
     "train_linear": (2, 4),
+    "train_mlp": (2, 5),
+    "predict_mlp": (2, 2),
 }
 
 SANDBOX_BLOCKED: frozenset[str] = frozenset({
@@ -277,6 +314,7 @@ SANDBOX_BLOCKED: frozenset[str] = frozenset({
     "exit",
     "input",
     "sleep",
+    "http_get",
 })
 
 
@@ -360,6 +398,43 @@ def build_builtins(
     def _exit(code: Any = 0) -> None:
         raise SystemExit(int(code))
 
+    def _iso_time(epoch: Any = None) -> str:
+        ts = time.time() if epoch is None else float(_num(epoch))
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _unique(xs: Any) -> list[Any]:
+        out: list[Any] = []
+        for item in xs:
+            if item not in out:
+                out.append(item)
+        return out
+
+    def _flatten(xs: Any) -> list[Any]:
+        out: list[Any] = []
+        for item in xs:
+            if isinstance(item, list):
+                out.extend(item)
+            else:
+                out.append(item)
+        return out
+
+    def _get(m: Any, key: Any, default: Any = None) -> Any:
+        if isinstance(m, dict):
+            return m.get(str(key), m.get(key, default))
+        return default
+
+    def _merge(a: Any, b: Any) -> dict[str, Any]:
+        out = dict(a)
+        out.update(b)
+        return out
+
+    def _http_get(url: Any, timeout: Any = 15) -> str:
+        u = str(url)
+        if not (u.startswith("http://") or u.startswith("https://")):
+            raise ValueError("http_get() only allows http:// or https:// URLs.")
+        with urllib.request.urlopen(u, timeout=float(_num(timeout))) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+
     return {
         "say": _say,
         "print": _say,
@@ -410,6 +485,19 @@ def build_builtins(
         "sqrt": lambda x: math.sqrt(_num(x)),
         "now": lambda: time.time(),
         "sleep": lambda s: time.sleep(float(_num(s))),
+        "iso_time": _iso_time,
+        "regex_match": lambda pat, text: re.search(str(pat), str(text)) is not None,
+        "regex_find": lambda pat, text: re.findall(str(pat), str(text)),
+        "regex_replace": lambda pat, repl, text: re.sub(str(pat), str(repl), str(text)),
+        "clamp": lambda x, lo, hi: max(_num(lo), min(_num(hi), _num(x))),
+        "enumerate": lambda xs: [[i, v] for i, v in enumerate(xs)],
+        "zip": lambda a, b: [[x, y] for x, y in zip(a, b)],
+        "unique": _unique,
+        "flatten": _flatten,
+        "get": _get,
+        "merge": _merge,
+        "http_get": _http_get,
+        "ml_backend": _ml.ml_backend,
         "seed": lambda n: ml_state.set_seed(int(n)),
         "shuffle": lambda xs: _ml.shuffle_items(ml_state, xs),
         "batch": _ml.batch_items,
@@ -430,9 +518,13 @@ def build_builtins(
         "softmax": _ml.softmax,
         "dot": _ml.dot,
         "norm": _ml.norm,
+        "l2_normalize": _ml.l2_normalize,
         "cosine_sim": _ml.cosine_sim,
+        "standardize": _ml.standardize,
         "mean": _ml.mean,
         "argmax": _ml.argmax,
         "mse_loss": _ml.mse_loss,
         "train_linear": _ml.train_linear,
+        "train_mlp": lambda x, y, hidden=8, lr=0.05, epochs=300: _ml.train_mlp(ml_state, x, y, int(hidden), float(lr), int(epochs)),
+        "predict_mlp": _ml.predict_mlp,
     }

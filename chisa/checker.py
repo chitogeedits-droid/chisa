@@ -1,4 +1,4 @@
-"""Static checker producing structured diagnostics for humans and AI tools."""
+"""Static checker with gradual type inference and structured diagnostics."""
 
 from __future__ import annotations
 
@@ -22,17 +22,25 @@ _CROSS_LANG_IDENT_FIXES: dict[str, str] = {
 
 
 class _Scope:
-    __slots__ = ("parent", "vars", "fn_arity")
+    __slots__ = ("parent", "vars", "types", "fn_sig")
 
     def __init__(self, parent: _Scope | None = None) -> None:
         self.parent = parent
         self.vars: dict[str, bool] = {}  # name -> is_const
-        self.fn_arity: dict[str, tuple[int, int | None]] = {}
+        self.types: dict[str, str] = {}  # name -> inferred/annotated type or 'any'
+        self.fn_sig: dict[str, tuple[int, int | None, list[str], str]] = {}  # (min, max, param_types, ret_type)
 
-    def define(self, name: str, is_const: bool = False, arity: tuple[int, int | None] | None = None) -> None:
+    def define(
+        self,
+        name: str,
+        is_const: bool = False,
+        var_type: str = "any",
+        sig: tuple[int, int | None, list[str], str] | None = None,
+    ) -> None:
         self.vars[name] = is_const
-        if arity is not None:
-            self.fn_arity[name] = arity
+        self.types[name] = var_type
+        if sig is not None:
+            self.fn_sig[name] = sig
 
     def lookup(self, name: str) -> tuple[bool, bool]:
         cur: _Scope | None = self
@@ -42,11 +50,19 @@ class _Scope:
             cur = cur.parent
         return False, False
 
-    def lookup_arity(self, name: str) -> tuple[int, int | None] | None:
+    def lookup_type(self, name: str) -> str:
         cur: _Scope | None = self
         while cur is not None:
-            if name in cur.fn_arity:
-                return cur.fn_arity[name]
+            if name in cur.types:
+                return cur.types[name]
+            cur = cur.parent
+        return "any"
+
+    def lookup_sig(self, name: str) -> tuple[int, int | None, list[str], str] | None:
+        cur: _Scope | None = self
+        while cur is not None:
+            if name in cur.fn_sig:
+                return cur.fn_sig[name]
             cur = cur.parent
         return None
 
@@ -59,9 +75,33 @@ class _Scope:
         return sorted(names)
 
 
-def _fn_arity(params: list[A.Param]) -> tuple[int, int]:
+def _types_compatible(actual: str, expected: str) -> bool:
+    if expected == "any" or actual == "any":
+        return True
+    if actual == expected:
+        return True
+    if expected == "num" and actual in ("int", "float"):
+        return True
+    if expected == "float" and actual == "int":
+        return True
+    return False
+
+
+def _fn_sig(params: list[A.Param], ret_type: str | None) -> tuple[int, int, list[str], str]:
     required = sum(1 for p in params if p.default is None)
-    return required, len(params)
+    p_types = [p.type_ann if p.type_ann in TYPE_NAMES else "any" for p in params]
+    r_type = ret_type if ret_type in TYPE_NAMES else "any"
+    return required, len(params), p_types, r_type
+
+
+def _always_returns(stmts: list[A.Node]) -> bool:
+    for s in stmts:
+        if isinstance(s, (A.ReturnStmt, A.ThrowStmt)):
+            return True
+        if isinstance(s, A.IfStmt) and s.else_body:
+            if all(_always_returns(br.body) for br in s.branches) and _always_returns(s.else_body):
+                return True
+    return False
 
 
 def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
@@ -73,10 +113,12 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
 
     root = _Scope()
     for name in BUILTIN_SIGNATURES:
-        root.define(name, is_const=True, arity=BUILTIN_ARITY.get(name))
+        ar = BUILTIN_ARITY.get(name)
+        sig = (ar[0], ar[1], [], "any") if ar is not None else None
+        root.define(name, is_const=True, var_type="fn", sig=sig)
 
     loop_depth = 0
-    fn_depth = 0
+    fn_stack: list[tuple[str, str]] = []  # (fn_name, return_type)
 
     def warn(node: A.Node, code: str, msg: str, hint: str = "", suggestion: str = "") -> None:
         diags.append(Diagnostic("warning", code, msg, file, node.line, node.col, hint, suggestion))
@@ -111,16 +153,19 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
                 terminated = True
 
     def check_stmt(node: A.Node, scope: _Scope) -> None:
-        nonlocal loop_depth, fn_depth
+        nonlocal loop_depth
         if isinstance(node, A.LetStmt):
             check_type_name(node, node.type_ann)
-            if node.value is not None:
-                check_expr(node.value, scope)
-            fn_a = _fn_arity(node.value.params) if isinstance(node.value, A.FnExpr) else None
-            scope.define(node.name, is_const=node.is_const, arity=fn_a)
+            val_type = check_expr(node.value, scope) if node.value is not None else "null"
+            ann_t = node.type_ann if node.type_ann in TYPE_NAMES else None
+            if ann_t and not _types_compatible(val_type, ann_t):
+                err(node, "E4008", f"Type mismatch for '{node.name}': expected '{ann_t}', got '{val_type}'.", f"Change value to '{ann_t}' or widen annotation.")
+            final_t = ann_t or val_type
+            sig = _fn_sig(node.value.params, node.value.return_type) if isinstance(node.value, A.FnExpr) else None
+            scope.define(node.name, is_const=node.is_const, var_type=final_t, sig=sig)
             return
         if isinstance(node, A.AssignStmt):
-            check_expr(node.value, scope)
+            val_type = check_expr(node.value, scope)
             if isinstance(node.target, A.Ident):
                 found, is_const = scope.lookup(node.target.name)
                 if not found:
@@ -128,6 +173,12 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
                     err(node, "E4002", f"Assignment to undefined variable '{node.target.name}'.", hint or f"Use: let {node.target.name} = ...", sug)
                 elif is_const:
                     err(node, "E4003", f"Cannot reassign constant '{node.target.name}'.", "Use 'let' instead of 'const' if mutation is needed.")
+                elif node.op == "=":
+                    expected_t = scope.lookup_type(node.target.name)
+                    if expected_t != "any" and val_type != "any" and not _types_compatible(val_type, expected_t):
+                        # Only report strict mismatch when variable was explicitly typed; otherwise widen to 'any'.
+                        if expected_t in ("int", "float", "num", "str", "bool", "list", "map", "tensor", "fn"):
+                            scope.types[node.target.name] = "any"
             else:
                 check_expr(node.target, scope)
             return
@@ -135,7 +186,8 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
             check_expr(node.expr, scope)
             return
         if isinstance(node, A.FnDecl):
-            scope.define(node.name, is_const=False, arity=_fn_arity(node.params))
+            sig = _fn_sig(node.params, node.return_type)
+            scope.define(node.name, is_const=False, var_type="fn", sig=sig)
             check_type_name(node, node.return_type)
             f_scope = _Scope(scope)
             seen: set[str] = set()
@@ -146,16 +198,23 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
                 check_type_name(p, p.type_ann)
                 if p.default is not None:
                     check_expr(p.default, scope)
-                f_scope.define(p.name)
-            fn_depth += 1
+                p_t = p.type_ann if p.type_ann in TYPE_NAMES else "any"
+                f_scope.define(p.name, var_type=p_t)
+            ret_t = node.return_type if node.return_type in TYPE_NAMES else "any"
+            fn_stack.append((node.name, ret_t))
             check_block(node.body, f_scope)
-            fn_depth -= 1
+            fn_stack.pop()
+            if ret_t not in ("any", "null") and not _always_returns(node.body):
+                warn(node, "W4004", f"Function '{node.name}' declares return type '{ret_t}' but may exit without returning a value.", "Add a 'return' on every path.")
             return
         if isinstance(node, A.ReturnStmt):
-            if fn_depth == 0:
+            if not fn_stack:
                 err(node, "E4005", "'return' used outside a function.")
-            if node.value is not None:
-                check_expr(node.value, scope)
+            ret_val_t = check_expr(node.value, scope) if node.value is not None else "null"
+            if fn_stack:
+                fn_nm, exp_ret = fn_stack[-1]
+                if exp_ret != "any" and not _types_compatible(ret_val_t, exp_ret):
+                    err(node, "E4008", f"Return type mismatch in '{fn_nm}': expected '{exp_ret}', got '{ret_val_t}'.")
             return
         if isinstance(node, A.IfStmt):
             for br in node.branches:
@@ -167,7 +226,8 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
         if isinstance(node, A.ForStmt):
             check_expr(node.iterable, scope)
             l_scope = _Scope(scope)
-            l_scope.define(node.var)
+            elem_t = "int" if isinstance(node.iterable, A.RangeExpr) else "any"
+            l_scope.define(node.var, var_type=elem_t)
             loop_depth += 1
             check_block(node.body, l_scope)
             loop_depth -= 1
@@ -190,7 +250,7 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
             check_block(node.body, _Scope(scope))
             c_scope = _Scope(scope)
             if node.catch_name:
-                c_scope.define(node.catch_name)
+                c_scope.define(node.catch_name, var_type="str")
             check_block(node.catch_body, c_scope)
             return
         if isinstance(node, A.ThrowStmt):
@@ -198,66 +258,93 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
             return
         if isinstance(node, A.UseStmt):
             if node.alias:
-                scope.define(node.alias)
+                scope.define(node.alias, var_type="map")
             return
 
-    def check_expr(node: A.Node | None, scope: _Scope) -> None:
-        nonlocal fn_depth
+    def check_expr(node: A.Node | None, scope: _Scope) -> str:
         if node is None:
-            return
+            return "null"
+        if isinstance(node, A.Literal):
+            return node.kind
+        if isinstance(node, A.InterpString):
+            for is_expr, payload in node.parts:
+                if is_expr:
+                    check_expr(payload, scope)
+            return "str"
         if isinstance(node, A.Ident):
             found, _ = scope.lookup(node.name)
             if not found:
                 hint, sug = suggest_name(node.name, scope)
                 warn(node, "W4002", f"Potentially undefined identifier '{node.name}'.", hint, sug)
-            return
-        if isinstance(node, A.InterpString):
-            for is_expr, payload in node.parts:
-                if is_expr:
-                    check_expr(payload, scope)
-            return
+                return "any"
+            return scope.lookup_type(node.name)
         if isinstance(node, A.ListExpr):
             for x in node.items:
                 check_expr(x, scope)
-            return
+            return "list"
         if isinstance(node, A.MapExpr):
             for e in node.entries:
                 check_expr(e.value, scope)
-            return
+            return "map"
         if isinstance(node, A.RangeExpr):
             check_expr(node.start, scope)
             check_expr(node.end, scope)
-            return
+            return "list"
         if isinstance(node, A.UnaryExpr):
-            check_expr(node.operand, scope)
-            return
+            op_t = check_expr(node.operand, scope)
+            if node.op == "not":
+                return "bool"
+            if op_t in ("int", "float", "num"):
+                return op_t
+            return "num"
         if isinstance(node, A.BinaryExpr):
-            check_expr(node.left, scope)
-            check_expr(node.right, scope)
-            return
+            lt = check_expr(node.left, scope)
+            rt = check_expr(node.right, scope)
+            if node.op in ("==", "!=", "<", "<=", ">", ">=", "in"):
+                return "bool"
+            if node.op == "+":
+                if lt == "str" or rt == "str":
+                    return "str"
+                if lt == "int" and rt == "int":
+                    return "int"
+                if lt in ("int", "float", "num") and rt in ("int", "float", "num"):
+                    return "num"
+                return "any"
+            if node.op in ("-", "*", "%", "**"):
+                if lt == "int" and rt == "int" and node.op != "**":
+                    return "int"
+                if lt in ("int", "float", "num") and rt in ("int", "float", "num"):
+                    return "num"
+                return "any"
+            if node.op == "/":
+                return "num"
+            return "any"
         if isinstance(node, A.CallExpr):
             check_expr(node.callee, scope)
-            for a in node.args:
-                check_expr(a, scope)
+            arg_types = [check_expr(a, scope) for a in node.args]
             if isinstance(node.callee, A.Ident):
-                arity = scope.lookup_arity(node.callee.name)
-                if arity is not None:
-                    min_a, max_a = arity
+                sig = scope.lookup_sig(node.callee.name)
+                if sig is not None:
+                    min_a, max_a, p_types, ret_t = sig
                     got = len(node.args)
                     if got < min_a:
-                        sig = BUILTIN_SIGNATURES.get(node.callee.name, "")
-                        err(node, "E4007", f"'{node.callee.name}()' expects at least {min_a} argument(s), got {got}.", sig)
+                        bsig = BUILTIN_SIGNATURES.get(node.callee.name, "")
+                        err(node, "E4007", f"'{node.callee.name}()' expects at least {min_a} argument(s), got {got}.", bsig)
                     elif max_a is not None and got > max_a:
-                        sig = BUILTIN_SIGNATURES.get(node.callee.name, "")
-                        err(node, "E4007", f"'{node.callee.name}()' expects at most {max_a} argument(s), got {got}.", sig)
-            return
+                        bsig = BUILTIN_SIGNATURES.get(node.callee.name, "")
+                        err(node, "E4007", f"'{node.callee.name}()' expects at most {max_a} argument(s), got {got}.", bsig)
+                    for idx, (at, pt) in enumerate(zip(arg_types, p_types)):
+                        if pt != "any" and not _types_compatible(at, pt):
+                            err(node, "E4008", f"Argument {idx + 1} of '{node.callee.name}()' expects '{pt}', got '{at}'.")
+                    return ret_t
+            return "any"
         if isinstance(node, A.IndexExpr):
             check_expr(node.obj, scope)
             check_expr(node.index, scope)
-            return
+            return "any"
         if isinstance(node, A.MemberExpr):
             check_expr(node.obj, scope)
-            return
+            return "any"
         if isinstance(node, A.FnExpr):
             check_type_name(node, node.return_type)
             f_scope = _Scope(scope)
@@ -265,27 +352,31 @@ def check_source(source: str, file: str = "<stdin>") -> list[Diagnostic]:
                 check_type_name(p, p.type_ann)
                 if p.default is not None:
                     check_expr(p.default, scope)
-                f_scope.define(p.name)
-            fn_depth += 1
+                f_scope.define(p.name, var_type=(p.type_ann if p.type_ann in TYPE_NAMES else "any"))
+            ret_t = node.return_type if node.return_type in TYPE_NAMES else "any"
+            fn_stack.append(("<anon>", ret_t))
             check_block(node.body, f_scope)
-            fn_depth -= 1
-            return
+            fn_stack.pop()
+            return "fn"
         if isinstance(node, A.MatchExpr):
             check_expr(node.subject, scope)
+            arm_types: set[str] = set()
             for c in node.cases:
                 if c.pattern is not None:
                     check_expr(c.pattern, scope)
                 c_scope = _Scope(scope)
                 if c.is_expr:
                     for s in c.body:
-                        check_expr(s, c_scope)
+                        arm_types.add(check_expr(s, c_scope))
                 else:
                     check_block(c.body, c_scope)
+                    arm_types.add("any")
+            return next(iter(arm_types)) if len(arm_types) == 1 else "any"
+        return "any"
 
-    # Pre-register top-level functions so mutually recursive functions and forward calls check cleanly.
     for stmt in prog.body:
         if isinstance(stmt, A.FnDecl):
-            root.define(stmt.name, is_const=False, arity=_fn_arity(stmt.params))
+            root.define(stmt.name, is_const=False, var_type="fn", sig=_fn_sig(stmt.params, stmt.return_type))
 
     has_wildcard_use = any(isinstance(s, A.UseStmt) and not s.alias for s in prog.body)
     check_block(prog.body, root)

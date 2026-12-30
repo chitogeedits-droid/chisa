@@ -8,8 +8,11 @@ Chisa (`.chisa` / `.csa`) is a small, zero-dependency programming language built
 - **Readable pipelines:** Native `|>` pipe operator, string interpolation `"{name}"`, `match` expressions, ranges (`0..10`, `0..=10`), and first-class closures.
 - **Optional gradual types:** Annotate variables and functions (`let count: num = 0`, `fn add(a: num, b: num) -> num`) when clarity helps, or omit types for quick scripts.
 - **Runs anywhere:** Execute with the built-in interpreter or emit self-contained Python or JavaScript with zero external dependencies.
-- **Fast native execution (`--engine fast`, default):** Compiles Chisa straight to native CPython bytecode in-process (zero subprocess overhead; measured **9.9x / 891% faster** than the AST interpreter on a 100k loop, and **~20x faster** when compiled to Node.js), with automatic safe fallback to `--engine interp` for `--safe` sandboxing, step/depth/collection caps, `use` imports, and strict runtime `const`/type enforcement.
-- **Built-in deterministic AI/ML primitives (zero dependencies):** Slotted float `tensor`, `zeros`, `ones`, `randn`, `shape`, `check_shape`, `assert_finite`, `matmul`, `transpose`, `t_add`/`t_sub`/`t_mul`, `relu`, `sigmoid`, `softmax` (max-shifted), `dot`, `norm`, `cosine_sim`, `mean`, `argmax`, `mse_loss`, `seed`, `shuffle`, `batch`, and `train_linear` so AI training and inference scripts stay compact and catch shape/NaN bugs early.
+- **Fast native execution (`--engine fast`, default):** Compiles Chisa straight to native CPython bytecode in-process (zero subprocess overhead; measured **9.9x / 891% faster** than the AST interpreter on a 100k loop, and **~20x faster** when compiled to Node.js), with full nested AST contract detection (`const`, type annotations, `use` imports) and line-mapped runtime errors (`E3002`, `E3006`).
+- **Auto-accelerated AI/ML core (optional NumPy, zero-dep fallback):** Slotted float tensors plus `ml_backend`, `train_linear`, `train_mlp`, `predict_mlp`, `standardize`, `l2_normalize`, `matmul`, `softmax`, `cosine_sim`, `check_shape`, and `assert_finite`. Automatically accelerates via NumPy when installed (`pip install ".[ml]"`) and falls back seamlessly to pure Python.
+- **Standalone module bundling:** `use "./module"` and `use "./module" as m` work in `chisa run` AND bundle directly into standalone `--target python` and `--target js` builds with cycle detection (`E3009`).
+- **Static gradual type checking:** `chisa check --strict` infers literal/operator/function types, rejects annotation mismatches (`E4008`), and warns on typed functions missing a return path (`W4004`).
+- **Everyday core stdlib:** Regex (`regex_match`, `regex_find`, `regex_replace`), `iso_time`, `clamp`, `enumerate`, `zip`, `unique`, `flatten`, `get`, `merge`, and sandbox-gated `http_get`.
 - **Memory efficient:** Slotted tokens, AST nodes, scopes, tensors, and runtime objects; lazy `const` tracking; loop scope reuse; and `O(1)` memory range loops across the VM, interpreter, Python, and JavaScript.
 - **AI-reliable:** Built-in `chisa spec --json` (including arity, common mistakes, and diagnostic codes), `chisa ast --json`, `chisa check --strict --json` (arity checking, unreachable code, typo suggestions, and exact cross-language fix hints for `&&`, `//`, `def`, `elif`, `None`, etc.), `chisa fmt --check`, and `chisa run --safe` sandboxing.
 
@@ -120,10 +123,10 @@ See [examples/embed_python.py](examples/embed_python.py) for a full example.
 
 All core language features and standard library functions share matching semantics across the interpreter, generated Python, and generated JavaScript (for example, `6 / 2` formats as `3`, `null` and `true`/`false` format consistently, and empty lists/maps are falsy). The test suite in `tests/test_chisa.py` runs programs across all three backends and asserts identical output.
 
-## Limitations in v0.3.0
+## Limitations in v0.4.0
 
-- `use "./module"` imports work in `chisa run` interpreter mode. Standalone bundling for `--target python` and `--target js` is planned next.
-- Type annotations are checked at runtime in the interpreter and validated for valid type names by `chisa check`.
+- `http_get` works in `chisa run` (when not `--safe`) and standalone Python builds; sync JS runtimes raise a clear error.
+- Standalone Python/JS ML preludes are tree-shaken (emitted only when ML functions are called). Full `train_mlp`/`predict_mlp`/`standardize` run in Python/interpreter; JS ML currently includes core vector/similarity/linear-training helpers.
 - JavaScript `read_file`, `write_file`, `exists`, `env`, and `args` use Node APIs when running under Node and gracefully remain unavailable in browser environments.
 
 ## Agent Skill

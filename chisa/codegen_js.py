@@ -5,8 +5,15 @@ from __future__ import annotations
 import json
 
 from . import ast_nodes as A
-from .errors import ChisaError
+from .bundler import bundle_program, collect_called_names
 from .parser import parse_source
+
+_ML_NAMES = frozenset({
+    "ml_backend", "seed", "shuffle", "batch", "tensor", "zeros", "ones", "randn",
+    "shape", "check_shape", "assert_finite", "transpose", "matmul", "t_add", "t_sub",
+    "t_mul", "relu", "sigmoid", "softmax", "dot", "norm", "l2_normalize", "cosine_sim",
+    "standardize", "mean", "argmax", "mse_loss", "train_linear", "train_mlp", "predict_mlp",
+})
 
 
 _JS_KEYWORDS = frozenset({
@@ -143,6 +150,55 @@ const exit = (c = 0) => { if (typeof process !== "undefined" && process.exit) pr
 const read_file = p => { if (!__c_fs) throw new Error("read_file unavailable in this runtime"); return __c_fs.readFileSync(String(p), "utf8"); };
 const write_file = (p, t) => { if (!__c_fs) throw new Error("write_file unavailable in this runtime"); __c_fs.mkdirSync(__c_path.dirname(String(p)), { recursive: true }); __c_fs.writeFileSync(String(p), String(t), "utf8"); };
 const exists = p => __c_fs ? __c_fs.existsSync(String(p)) : false;
+const iso_time = (ep = null) => new Date((ep === null ? Date.now() : __c_num(ep) * 1000)).toISOString().replace(/\.\d{3}Z$/, "Z");
+const regex_match = (p, t) => new RegExp(String(p)).test(String(t));
+const regex_find = (p, t) => { const m = String(t).match(new RegExp(String(p), "g")); return m || []; };
+const regex_replace = (p, r, t) => String(t).replace(new RegExp(String(p), "g"), String(r));
+const clamp = (x, lo, hi) => Math.max(__c_num(lo), Math.min(__c_num(hi), __c_num(x)));
+const enumerate = xs => xs.map((v, i) => [i, v]);
+const zip = (a, b) => { const n = Math.min(a.length, b.length); const out = []; for (let i = 0; i < n; i++) out.push([a[i], b[i]]); return out; };
+const unique = xs => { const out = []; for (const x of xs) if (!out.some(y => __c_eq(y, x))) out.push(x); return out; };
+const flatten = xs => xs.reduce((acc, x) => Array.isArray(x) ? acc.concat(x) : (acc.push(x), acc), []);
+const get = (m, k, d = null) => (m && typeof m === "object" && Object.prototype.hasOwnProperty.call(m, String(k))) ? m[String(k)] : d;
+const merge = (a, b) => Object.assign({}, a, b);
+const http_get = () => { throw new Error("http_get() is only available in Python/interpreter runtimes."); };
+'''
+
+_JS_ML_PRELUDE = r'''// Chisa ML runtime (zero-dependency JS)
+let __c_seed = 42;
+function __c_rand() { __c_seed = (__c_seed * 1664525 + 1013904223) >>> 0; return __c_seed / 4294967296; }
+function __c_flat(v) { return (v && Array.isArray(v.data)) ? v.data : (Array.isArray(v) && Array.isArray(v[0]) ? v.flat().map(Number) : v.map(Number)); }
+function __c_shape(v) { return Array.isArray(v) && Array.isArray(v[0]) ? [v.length, v[0].length] : [v.length]; }
+const ml_backend = () => "js-float64";
+const seed = n => { __c_seed = Math.trunc(n) >>> 0; return null; };
+const tensor = v => Array.isArray(v) && Array.isArray(v[0]) ? v.map(r => r.map(Number)) : v.map(Number);
+const shape = v => __c_shape(v);
+const check_shape = (v, exp) => { const s = __c_shape(v); if (!__c_eq(s, exp)) throw new Error(`Shape mismatch: expected ${JSON.stringify(exp)}, got ${JSON.stringify(s)}`); return v; };
+const assert_finite = (v, lbl = "value") => { const xs = typeof v === "number" ? [v] : __c_flat(v); for (const x of xs) if (!Number.isFinite(x)) throw new Error(`Non-finite number in ${lbl}`); return v; };
+const dot = (a, b) => { const x = __c_flat(a), y = __c_flat(b); return x.reduce((s, xi, i) => s + xi * y[i], 0); };
+const norm = a => Math.sqrt(dot(a, a));
+const cosine_sim = (a, b) => { const na = norm(a), nb = norm(b); return (!na || !nb) ? 0 : dot(a, b) / (na * nb); };
+const l2_normalize = a => { const xs = __c_flat(a), n = norm(xs); return !n ? xs.map(() => 0) : xs.map(x => x / n); };
+const softmax = v => { const xs = __c_flat(v), m = Math.max(...xs), ex = xs.map(x => Math.exp(x - m)), s = ex.reduce((a, b) => a + b, 0); return ex.map(e => e / s); };
+const argmax = v => { const xs = __c_flat(v); let bi = 0; for (let i = 1; i < xs.length; i++) if (xs[i] > xs[bi]) bi = i; return bi; };
+const mean = v => { const xs = __c_flat(v); return xs.reduce((a, b) => a + b, 0) / xs.length; };
+const batch = (xs, sz) => { const out = []; for (let i = 0; i < xs.length; i += Math.trunc(sz)) out.push(xs.slice(i, i + Math.trunc(sz))); return out; };
+const shuffle = xs => { const out = [...xs]; for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(__c_rand() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; } return out; };
+const train_linear = (X, y, lr = 0.05, epochs = 200) => {
+  const n = X.length, f = X[0].length, w = Array(f).fill(0); let b = 0, loss = 0; const sc = 2 / n;
+  for (let ep = 0; ep < Math.max(1, Math.trunc(epochs)); ep++) {
+    const dw = Array(f).fill(0); let db = 0, sq = 0;
+    for (let i = 0; i < n; i++) {
+      let p = b; for (let j = 0; j < f; j++) p += X[i][j] * w[j];
+      const e = p - y[i]; sq += e * e; const g = e * sc; db += g;
+      for (let j = 0; j < f; j++) dw[j] += g * X[i][j];
+    }
+    loss = sq / n;
+    for (let j = 0; j < f; j++) w[j] -= lr * dw[j];
+    b -= lr * db;
+  }
+  return { loss: Math.round(loss * 1e8) / 1e8, weights: w, bias: b, epochs: Math.max(1, Math.trunc(epochs)), backend: "js-float64" };
+};
 '''
 
 
@@ -161,7 +217,10 @@ class JsCodegen:
         return name
 
     def generate(self, prog: A.Program) -> str:
-        lines: list[str] = [_JS_PRELUDE.rstrip(), ""]
+        lines: list[str] = [_JS_PRELUDE.rstrip()]
+        if collect_called_names(prog) & _ML_NAMES:
+            lines.append(_JS_ML_PRELUDE.rstrip())
+        lines.append("")
         for s in prog.body:
             lines.extend(self._stmt(s, 0))
         return "\n".join(lines).rstrip() + "\n"
@@ -265,14 +324,6 @@ class JsCodegen:
             return out
         if isinstance(node, A.ThrowStmt):
             return [f"{pad}throw new Error(__c_fmt({self._expr(node.value, depth)}));"]
-        if isinstance(node, A.UseStmt):
-            raise ChisaError(
-                "'use' module imports are supported in 'chisa run' interpreter mode in v0.1.0.",
-                code="E5001",
-                file=self.file,
-                line=node.line,
-                col=node.col,
-            )
         return []
 
     def _params(self, params: list[A.Param], depth: int) -> str:
@@ -372,4 +423,5 @@ class JsCodegen:
 
 
 def transpile_js(source: str, file: str = "<stdin>") -> str:
-    return JsCodegen(file).generate(parse_source(source, file))
+    prog = bundle_program(parse_source(source, file), file)
+    return JsCodegen(file).generate(prog)
