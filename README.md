@@ -126,6 +126,26 @@ All core language features and standard library functions share matching semanti
 - Type annotations are checked at runtime in the interpreter and validated for valid type names by `chisa check`.
 - JavaScript `read_file`, `write_file`, `exists`, `env`, and `args` use Node APIs when running under Node and gracefully remain unavailable in browser environments.
 
+## Agent Skill
+
+Drop-in Agent Skill for teaching coding agents and humans to write, verify, format, embed, and run Chisa reliably:
+
+- [skills/chisa-lang/SKILL.md](skills/chisa-lang/SKILL.md): concise rules, cross-language mistake table, AI `spec -> check --strict -> fmt -> run` loop, copy-paste patterns, ML recipes, and diagnostic fixes
+- [skills/chisa-lang/references/stdlib.md](skills/chisa-lang/references/stdlib.md): exact built-in signatures, arities, ML/tensor primitives, and sandbox blocklist
+
+Install into a project's `.agents/skills/` folder:
+
+```bash
+# macOS / Linux
+mkdir -p .agents/skills && cp -r skills/chisa-lang .agents/skills/chisa-lang
+```
+
+```powershell
+# Windows PowerShell
+New-Item -ItemType Directory -Force .agents\skills | Out-Null
+Copy-Item -Recurse -Force skills\chisa-lang .agents\skills\chisa-lang
+```
+
 ## Docs
 
 - [docs/SPEC.md](docs/SPEC.md): grammar, types, operators, and standard library catalog
